@@ -1,385 +1,385 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import {
+  Alert,
+  Anchor,
+  Badge,
+  Box,
+  Button,
+  Card,
+  Container,
+  Divider,
+  Group,
+  Paper,
+  SegmentedControl,
+  SimpleGrid,
+  Stack,
+  Table,
+  Text,
+  Title,
+} from "@mantine/core";
+import { IconAlertCircle, IconExternalLink, IconPlus, IconRefresh } from "@tabler/icons-react";
+import { useEffect, useMemo, useState } from "react";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+import ItemSearch from "@/components/ItemSearch";
+import PriceChart from "@/components/PriceChart";
+import WatchlistTable from "@/components/WatchlistTable";
+import { API_BASE, type SearchResult, type WatchlistUpdate } from "@/lib/api";
+import {
+  useAddWatchMutation,
+  useArbitrage,
+  useDeleteWatchMutation,
+  useFishingZones,
+  useItemHistory,
+  useItemSummary,
+  useSniperOpportunities,
+  useSyncMutation,
+  useUpdateWatchMutation,
+  useWatchlist,
+} from "@/lib/queries";
 
-interface SniperItem {
-  item_id: number;
-  name: string;
-  category: string;
-  umbral_url: string;
-  min_buyout: number;
-  min_buyout_formatted: string;
-  median_30d: number;
-  median_30d_formatted: string;
-  z_score: number;
-  discount_pct: number;
-  quantity: number;
-  sold_per_day: number | null;
-  is_deal: boolean;
-}
+type Profession = "all" | "cooking" | "alchemy";
 
-interface ArbitrageRecipe {
-  recipe_id: number;
-  name: string;
-  profession: string;
-  product_item_id: number;
-  umbral_url: string;
-  product_qty: number;
-  reagent_cost_formatted: string;
-  net_revenue_formatted: string;
-  net_profit: number;
-  net_profit_formatted: string;
-  roi_pct: number;
-  sold_per_day: number | null;
-}
+export default function DashboardPage() {
+  const [selected, setSelected] = useState<{ id: number; name: string } | null>(null);
+  const [historyDays, setHistoryDays] = useState(30);
+  const [profFilter, setProfFilter] = useState<Profession>("all");
 
-interface FishingZone {
-  zone: string;
-  level_range: string;
-  notes: string;
-  net_ev_copper_per_hour: number;
-  net_ev_formatted: string;
-  drops: {
-    item_id: number;
-    name: string;
-    umbral_url: string;
-    expected_per_hour: number;
-    unit_price_formatted: string;
-    ev_formatted: string;
-  }[];
-}
+  const watchlistQuery = useWatchlist();
+  const sniperQuery = useSniperOpportunities();
+  const fishingQuery = useFishingZones();
+  const arbitrageQuery = useArbitrage(profFilter === "all" ? undefined : profFilter);
+  const itemQuery = useItemSummary(selected?.id ?? null);
+  const historyQuery = useItemHistory(selected?.id ?? null, historyDays);
 
-interface HistoryPoint {
-  ts: number;
-  min_buyout: number;
-  median_price: number;
-  quantity: number;
-}
+  const addWatch = useAddWatchMutation();
+  const updateWatch = useUpdateWatchMutation();
+  const deleteWatch = useDeleteWatchMutation();
+  const syncMutation = useSyncMutation();
 
-function PriceChart({ points, name }: { points: HistoryPoint[]; name: string }) {
-  if (!points.length) {
-    return (
-      <div className="flex h-44 items-center justify-center text-sm text-slate-400">
-        Select an item to view its 30-day price trend
-      </div>
-    );
-  }
-  const width = 640;
-  const height = 180;
-  const pad = 16;
-  const prices = points.map((p) => p.median_price || p.min_buyout);
-  const minVal = Math.min(...prices);
-  const maxVal = Math.max(...prices);
-  const span = maxVal - minVal || 1;
+  const watchlist = useMemo(() => watchlistQuery.data ?? [], [watchlistQuery.data]);
+  const watchedIds = useMemo(() => new Set(watchlist.map((w) => w.item_id)), [watchlist]);
+  const dealIds = useMemo(
+    () =>
+      new Set(
+        (sniperQuery.data?.items ?? []).filter((i) => i.is_deal).map((i) => i.item_id),
+      ),
+    [sniperQuery.data],
+  );
 
-  const coords = points.map((p, idx) => {
-    const x = pad + (idx / Math.max(1, points.length - 1)) * (width - pad * 2);
-    const y = height - pad - (( (p.median_price || p.min_buyout) - minVal) / span) * (height - pad * 2);
-    return `${x},${y}`;
-  });
+  // Pick the highest-discount watched item on initial load.
+  useEffect(() => {
+    if (selected || !watchlist.length) return;
+    const best = [...watchlist]
+      .filter((w) => w.enabled && w.market?.min_buyout)
+      .sort((a, b) => (b.market?.discount_pct ?? 0) - (a.market?.discount_pct ?? 0))[0];
+    if (best) {
+      setSelected({ id: best.item_id, name: best.name });
+    }
+  }, [selected, watchlist]);
+
+  const loadError =
+    watchlistQuery.error || sniperQuery.error || fishingQuery.error || arbitrageQuery.error;
+  const summary = itemQuery.data ?? null;
+  const selectedWatched = selected ? watchedIds.has(selected.id) : false;
 
   return (
-    <div>
-      <div className="mb-2 flex items-center justify-between text-xs text-slate-400">
-        <span>{name} — {points.length} data points</span>
-        <span>
-          Range: {(minVal / 10000).toFixed(2)}g – {(maxVal / 10000).toFixed(2)}g
-        </span>
-      </div>
-      <svg viewBox={`0 0 ${width} ${height}`} className="h-44 w-full rounded-lg bg-slate-950/60 p-2">
-        <polyline
-          fill="none"
-          stroke="#10b981"
-          strokeWidth="2.5"
-          points={coords.join(" ")}
-        />
-      </svg>
-    </div>
+    <Container size="xl" py="xl">
+      <Stack gap="xl">
+        {/* Header */}
+        <Group justify="space-between" align="flex-end" wrap="wrap" gap="md">
+          <Box>
+            <Group gap="sm" wrap="wrap">
+              <Title order={2} c="white">
+                Forever Fish &amp; Flip
+              </Title>
+              <Badge color="teal" variant="light" size="md">
+                US · PvP (Set A) · Alliance · House 110
+              </Badge>
+            </Group>
+            <Text size="sm" c="dimmed" mt={4}>
+              Market intelligence for WoW: Forever — AH Sniper, Craft Arbitrage &amp; Fishing EV
+            </Text>
+          </Box>
+          <Group gap="sm" w={{ base: "100%", sm: "auto" }} justify="flex-end">
+            <ItemSearch
+              watchedIds={watchedIds}
+              onSelect={(r: SearchResult) => setSelected({ id: r.item_id, name: r.name })}
+              onWatch={(r: SearchResult) =>
+                addWatch.mutateAsync({ item_id: r.item_id, name: r.name })
+              }
+            />
+            <Button
+              color="teal"
+              leftSection={<IconRefresh size={16} />}
+              loading={syncMutation.isPending}
+              onClick={() => syncMutation.mutate()}
+            >
+              Sync Live AH
+            </Button>
+          </Group>
+        </Group>
+
+        <Divider color="dark.5" />
+
+        {loadError && (
+          <Alert color="red" icon={<IconAlertCircle size={16} />} title="Backend unavailable">
+            {loadError instanceof Error ? loadError.message : "Failed to load data"} — make sure the
+            FastAPI backend is running on {API_BASE}.
+          </Alert>
+        )}
+
+        {/* Selected item stats + chart */}
+        <Paper withBorder p="md" radius="md" bg="dark.7">
+          {summary && (
+            <>
+              <Group justify="space-between" align="center" wrap="wrap" gap="lg" mb="md">
+                <Group gap="xl" wrap="wrap">
+                  <Stat label="Lowest Buyout" value={summary.min_buyout_formatted} c="yellow.4" />
+                  <Stat label="30d Median" value={summary.median_30d_formatted} />
+                  <Stat
+                    label="Z-Score"
+                    value={summary.z_score !== null ? `${summary.z_score.toFixed(2)}σ` : null}
+                  />
+                  <Stat label="Qty Listed" value={summary.quantity?.toLocaleString() ?? null} />
+                  <Stat label="Sold / Day" value={summary.sold_per_day?.toFixed(1) ?? null} />
+                </Group>
+                <Group gap="xs">
+                  <Button
+                    component="a"
+                    href={summary.umbral_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    variant="default"
+                    size="xs"
+                    rightSection={<IconExternalLink size={14} />}
+                  >
+                    Umbral Market
+                  </Button>
+                  {!selectedWatched && (
+                    <Button
+                      color="teal"
+                      size="xs"
+                      leftSection={<IconPlus size={14} />}
+                      loading={addWatch.isPending}
+                      onClick={() =>
+                        addWatch.mutate({ item_id: summary.item_id, name: summary.name })
+                      }
+                    >
+                      Watch
+                    </Button>
+                  )}
+                </Group>
+              </Group>
+              <Divider color="dark.5" mb="md" />
+            </>
+          )}
+          <PriceChart
+            points={historyQuery.data?.points ?? []}
+            name={selected?.name ?? "No item selected"}
+            days={historyDays}
+            onDaysChange={setHistoryDays}
+            loading={historyQuery.isFetching}
+          />
+        </Paper>
+
+        {/* Watchlist management + sniper feed */}
+        <Box>
+          <Group justify="space-between" align="baseline" mb="xs">
+            <Title order={4} c="white">
+              Watchlist &amp; Sniper Feed
+            </Title>
+            <Text size="xs" c="dimmed">
+              {watchlist.length} watched · {dealIds.size} live snipe{dealIds.size === 1 ? "" : "s"} ·
+              click a row to chart it
+            </Text>
+          </Group>
+          <WatchlistTable
+            entries={watchlist}
+            dealIds={dealIds}
+            selectedId={selected?.id ?? null}
+            loading={watchlistQuery.isLoading}
+            onSelect={(id, name) => setSelected({ id, name })}
+            onUpdate={(itemId: number, patch: WatchlistUpdate) =>
+              updateWatch.mutateAsync({ itemId, patch })
+            }
+            onDelete={(itemId: number) => deleteWatch.mutateAsync(itemId)}
+          />
+        </Box>
+
+        {/* Fishing Zone Gold/Hr Planner */}
+        <Box>
+          <Title order={4} c="white" mb="sm">
+            Fishing Zone Gold/Hr Planner
+          </Title>
+          <SimpleGrid cols={{ base: 1, sm: 2, lg: 4 }} spacing="md">
+            {(fishingQuery.data?.zones ?? []).map((z) => (
+              <Card key={z.zone} withBorder padding="md" radius="md" bg="dark.7">
+                <Group justify="space-between" align="flex-start" wrap="nowrap" gap="xs">
+                  <Box>
+                    <Text fw={600} c="white" size="sm">
+                      {z.zone}
+                    </Text>
+                    <Text size="xs" c="dimmed">
+                      Lvl {z.level_range}
+                    </Text>
+                  </Box>
+                  <Badge color="yellow" variant="light" size="md" style={{ flexShrink: 0 }}>
+                    {z.net_ev_formatted}/hr
+                  </Badge>
+                </Group>
+                <Text size="xs" c="dimmed" mt="xs">
+                  {z.notes}
+                </Text>
+                <Divider color="dark.5" my="xs" />
+                <Stack gap={4}>
+                  {z.drops.map((d) => (
+                    <Group key={d.item_id} justify="space-between" gap="xs">
+                      <Anchor
+                        component="button"
+                        type="button"
+                        size="xs"
+                        c="gray.3"
+                        onClick={() => setSelected({ id: d.item_id, name: d.name })}
+                      >
+                        {d.name} ({d.expected_per_hour}/hr)
+                      </Anchor>
+                      <Text size="xs" c="dimmed">
+                        {d.ev_formatted}
+                      </Text>
+                    </Group>
+                  ))}
+                </Stack>
+              </Card>
+            ))}
+          </SimpleGrid>
+        </Box>
+
+        {/* Cook vs. Raw Arbitrage */}
+        <Box>
+          <Group justify="space-between" align="center" mb="sm" wrap="wrap" gap="sm">
+            <Title order={4} c="white">
+              Cook &amp; Alchemy vs. Raw Arbitrage (After 5% AH Cut)
+            </Title>
+            <SegmentedControl
+              size="xs"
+              value={profFilter}
+              onChange={(v) => setProfFilter(v as Profession)}
+              data={[
+                { label: "All", value: "all" },
+                { label: "Cooking", value: "cooking" },
+                { label: "Alchemy", value: "alchemy" },
+              ]}
+            />
+          </Group>
+
+          <Paper withBorder radius="md" style={{ overflow: "hidden" }} bg="dark.7">
+            <Table.ScrollContainer minWidth={720}>
+              <Table highlightOnHover verticalSpacing="xs" horizontalSpacing="sm">
+                <Table.Thead>
+                  <Table.Tr>
+                    <Table.Th>Recipe</Table.Th>
+                    <Table.Th>Profession</Table.Th>
+                    <Table.Th>Reagent Cost</Table.Th>
+                    <Table.Th>Net Sale (95%)</Table.Th>
+                    <Table.Th>Net Profit</Table.Th>
+                    <Table.Th>ROI</Table.Th>
+                    <Table.Th>Sold/Day</Table.Th>
+                  </Table.Tr>
+                </Table.Thead>
+                <Table.Tbody>
+                  {(arbitrageQuery.data?.recipes ?? []).map((r) => (
+                    <Table.Tr
+                      key={r.recipe_id}
+                      onClick={() => setSelected({ id: r.product_item_id, name: r.name })}
+                      style={{ cursor: "pointer" }}
+                    >
+                      <Table.Td>
+                        <Anchor
+                          href={r.umbral_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          size="sm"
+                          fw={500}
+                          c="white"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {r.name}
+                        </Anchor>
+                        {r.product_qty > 1 && (
+                          <Text span size="xs" c="dimmed" ml={4}>
+                            ×{r.product_qty}
+                          </Text>
+                        )}
+                      </Table.Td>
+                      <Table.Td tt="capitalize">
+                        <Text size="sm" c="gray.3">
+                          {r.profession}
+                        </Text>
+                      </Table.Td>
+                      <Table.Td>
+                        <Text size="sm" c="gray.3">
+                          {r.reagent_cost_formatted}
+                        </Text>
+                      </Table.Td>
+                      <Table.Td>
+                        <Text size="sm" c="gray.3">
+                          {r.net_revenue_formatted}
+                        </Text>
+                      </Table.Td>
+                      <Table.Td>
+                        <Text size="sm" fw={600} c={r.net_profit > 0 ? "teal.4" : "red.4"}>
+                          {r.net_profit_formatted}
+                        </Text>
+                      </Table.Td>
+                      <Table.Td>
+                        <Text size="sm" c="gray.3">
+                          {r.roi_pct.toFixed(1)}%
+                        </Text>
+                      </Table.Td>
+                      <Table.Td>
+                        <Text size="sm" c="dimmed">
+                          {r.sold_per_day !== null ? r.sold_per_day.toFixed(1) : "—"}
+                        </Text>
+                      </Table.Td>
+                    </Table.Tr>
+                  ))}
+                </Table.Tbody>
+              </Table>
+            </Table.ScrollContainer>
+          </Paper>
+        </Box>
+
+        <Divider color="dark.5" />
+        <Text size="xs" c="dimmed" ta="center">
+          Auction House{" "}
+          <Anchor href="https://umbralmarket.com/forever" target="_blank" rel="noreferrer" c="teal.4">
+            Data by Umbral Market
+          </Anchor>{" "}
+          · Read-only external analytics for World of Warcraft: Forever.
+        </Text>
+      </Stack>
+    </Container>
   );
 }
 
-export default function DashboardPage() {
-  const [sniperItems, setSniperItems] = useState<SniperItem[]>([]);
-  const [recipes, setRecipes] = useState<ArbitrageRecipe[]>([]);
-  const [zones, setZones] = useState<FishingZone[]>([]);
-  const [selectedItem, setSelectedItem] = useState<{ id: number; name: string } | null>(null);
-  const [historyPoints, setHistoryPoints] = useState<HistoryPoint[]>([]);
-  const [profFilter, setProfFilter] = useState<"all" | "cooking" | "alchemy">("all");
-  const [syncing, setSyncing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  async function loadAll() {
-    try {
-      setError(null);
-      const profQuery = profFilter === "all" ? "" : `?profession=${profFilter}`;
-      const [sniperRes, arbRes, zoneRes] = await Promise.all([
-        fetch(`${API_BASE}/api/sniper/opportunities`),
-        fetch(`${API_BASE}/api/arbitrage/cook-vs-raw${profQuery}`),
-        fetch(`${API_BASE}/api/fishing/zones`),
-      ]);
-      if (!sniperRes.ok || !arbRes.ok || !zoneRes.ok) {
-        throw new Error("Backend API returned an error");
-      }
-      const sniperData = await sniperRes.json();
-      const arbData = await arbRes.json();
-      const zoneData = await zoneRes.json();
-      setSniperItems(sniperData.items ?? []);
-      setRecipes(arbData.recipes ?? []);
-      setZones(zoneData.zones ?? []);
-      if (!selectedItem && sniperData.items?.length) {
-        const first = sniperData.items[0];
-        setSelectedItem({ id: first.item_id, name: first.name });
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load data");
-    }
-  }
-
-  useEffect(() => {
-    loadAll();
-  }, [profFilter]);
-
-  useEffect(() => {
-    if (!selectedItem) return;
-    fetch(`${API_BASE}/api/items/${selectedItem.id}/history?days=30`)
-      .then((r) => (r.ok ? r.json() : { points: [] }))
-      .then((d) => setHistoryPoints(d.points ?? []))
-      .catch(() => setHistoryPoints([]));
-  }, [selectedItem]);
-
-  async function handleSync() {
-    setSyncing(true);
-    try {
-      await fetch(`${API_BASE}/api/etl/sync`, { method: "POST" });
-      await loadAll();
-    } finally {
-      setSyncing(false);
-    }
-  }
-
+function Stat({
+  label,
+  value,
+  c = "white",
+}: {
+  label: string;
+  value: string | null;
+  c?: string;
+}) {
   return (
-    <main className="mx-auto max-w-7xl space-y-8 px-4 py-8">
-      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-6">
-        <div>
-          <div className="flex items-center gap-3">
-            <h1 className="text-2xl font-bold tracking-tight text-white">
-              Forever Fish &amp; Flip
-            </h1>
-            <span className="rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-medium text-emerald-300 ring-1 ring-emerald-500/30">
-              US · PvP (Set A) · Alliance · House 110
-            </span>
-          </div>
-          <p className="mt-1 text-sm text-slate-400">
-            Level 50 Rogue Gold Analytics — AH Sniper, Cook vs. Raw Arbitrage &amp; Fishing Zone EV
-          </p>
-        </div>
-        <button
-          onClick={handleSync}
-          disabled={syncing}
-          className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-50"
-        >
-          {syncing ? "Syncing..." : "Sync Live AH"}
-        </button>
-      </header>
-
-      {error && (
-        <div className="rounded-lg border border-rose-500/40 bg-rose-950/40 p-4 text-sm text-rose-200">
-          {error} — make sure the FastAPI backend is running on {API_BASE}.
-        </div>
-      )}
-
-      {/* Fishing Zone Gold/Hr Planner */}
-      <section className="space-y-3">
-        <h2 className="text-lg font-semibold text-white">Fishing Zone Gold/Hr Planner</h2>
-        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
-          {zones.map((z) => (
-            <div
-              key={z.zone}
-              className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 shadow-sm"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <h3 className="font-semibold text-white">{z.zone}</h3>
-                  <span className="text-xs text-slate-400">Lvl {z.level_range}</span>
-                </div>
-                <span className="rounded-md bg-amber-500/15 px-2 py-1 text-sm font-bold text-amber-300">
-                  {z.net_ev_formatted}/hr
-                </span>
-              </div>
-              <p className="mt-2 text-xs text-slate-400">{z.notes}</p>
-              <ul className="mt-3 space-y-1 border-t border-slate-800 pt-2 text-xs">
-                {z.drops.map((d) => (
-                  <li key={d.item_id} className="flex justify-between text-slate-300">
-                    <a
-                      href={d.umbral_url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="hover:text-emerald-400 hover:underline"
-                    >
-                      {d.name} ({d.expected_per_hour}/hr)
-                    </a>
-                    <span className="text-slate-400">{d.ev_formatted}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      {/* Sniper Opportunity Feed + Trend Chart */}
-      <section className="grid gap-6 lg:grid-cols-3">
-        <div className="lg:col-span-2 space-y-3">
-          <h2 className="text-lg font-semibold text-white">
-            Sniper Watchlist &amp; Market Anomalies
-          </h2>
-          <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900/70">
-            <table className="w-full text-left text-sm">
-              <thead className="border-b border-slate-800 text-xs uppercase text-slate-400">
-                <tr>
-                  <th className="px-4 py-3">Item</th>
-                  <th className="px-4 py-3">Buyout</th>
-                  <th className="px-4 py-3">30d Median</th>
-                  <th className="px-4 py-3">Discount</th>
-                  <th className="px-4 py-3">Z-Score</th>
-                  <th className="px-4 py-3">Qty</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/70">
-                {sniperItems.map((item) => (
-                  <tr
-                    key={item.item_id}
-                    onClick={() => setSelectedItem({ id: item.item_id, name: item.name })}
-                    className="cursor-pointer transition hover:bg-slate-800/50"
-                  >
-                    <td className="px-4 py-2.5 font-medium text-white">
-                      <a
-                        href={item.umbral_url}
-                        target="_blank"
-                        rel="noreferrer"
-                        onClick={(e) => e.stopPropagation()}
-                        className="hover:text-emerald-400 hover:underline"
-                      >
-                        {item.name}
-                      </a>
-                      {item.is_deal && (
-                        <span className="ml-2 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
-                          SNIPE
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-4 py-2.5 text-amber-300">{item.min_buyout_formatted}</td>
-                    <td className="px-4 py-2.5 text-slate-300">{item.median_30d_formatted}</td>
-                    <td
-                      className={`px-4 py-2.5 font-medium ${
-                        item.discount_pct > 0 ? "text-emerald-400" : "text-rose-400"
-                      }`}
-                    >
-                      {item.discount_pct > 0 ? `-${item.discount_pct.toFixed(1)}%` : `+${Math.abs(item.discount_pct).toFixed(1)}%`}
-                    </td>
-                    <td className="px-4 py-2.5 text-slate-300">{item.z_score.toFixed(2)}σ</td>
-                    <td className="px-4 py-2.5 text-slate-400">{item.quantity}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <div className="space-y-3">
-          <h2 className="text-lg font-semibold text-white">30-Day Price Trend</h2>
-          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-            <PriceChart
-              points={historyPoints}
-              name={selectedItem?.name ?? "No item selected"}
-            />
-          </div>
-        </div>
-      </section>
-
-      {/* Cook vs. Raw Arbitrage */}
-      <section className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-lg font-semibold text-white">
-            Cook &amp; Alchemy vs. Raw Arbitrage (After 5% AH Cut)
-          </h2>
-          <div className="flex gap-2 text-xs">
-            {(["all", "cooking", "alchemy"] as const).map((tab) => (
-              <button
-                key={tab}
-                onClick={() => setProfFilter(tab)}
-                className={`rounded-lg px-3 py-1.5 font-medium capitalize transition ${
-                  profFilter === tab
-                    ? "bg-emerald-600 text-white"
-                    : "bg-slate-800 text-slate-300 hover:bg-slate-700"
-                }`}
-              >
-                {tab}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900/70">
-          <table className="w-full text-left text-sm">
-            <thead className="border-b border-slate-800 text-xs uppercase text-slate-400">
-              <tr>
-                <th className="px-4 py-3">Recipe</th>
-                <th className="px-4 py-3">Profession</th>
-                <th className="px-4 py-3">Reagent Cost</th>
-                <th className="px-4 py-3">Net Sale (95%)</th>
-                <th className="px-4 py-3">Net Profit</th>
-                <th className="px-4 py-3">ROI</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800/70">
-              {recipes.map((r) => (
-                <tr key={r.recipe_id} className="hover:bg-slate-800/40">
-                  <td className="px-4 py-2.5 font-medium text-white">
-                    <a
-                      href={r.umbral_url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="hover:text-emerald-400 hover:underline"
-                    >
-                      {r.name}
-                    </a>
-                    {r.product_qty > 1 && (
-                      <span className="ml-1 text-xs text-slate-400">×{r.product_qty}</span>
-                    )}
-                  </td>
-                  <td className="px-4 py-2.5 capitalize text-slate-300">{r.profession}</td>
-                  <td className="px-4 py-2.5 text-slate-300">{r.reagent_cost_formatted}</td>
-                  <td className="px-4 py-2.5 text-slate-300">{r.net_revenue_formatted}</td>
-                  <td
-                    className={`px-4 py-2.5 font-semibold ${
-                      r.net_profit > 0 ? "text-emerald-400" : "text-rose-400"
-                    }`}
-                  >
-                    {r.net_profit_formatted}
-                  </td>
-                  <td className="px-4 py-2.5 text-slate-300">{r.roi_pct.toFixed(1)}%</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <footer className="border-t border-slate-800 pt-6 text-center text-xs text-slate-400">
-        Auction House{" "}
-        <a
-          href="https://umbralmarket.com/forever"
-          target="_blank"
-          rel="noreferrer"
-          className="text-emerald-400 underline"
-        >
-          Data by Umbral Market
-        </a>{" "}
-        · Read-only external analytics for World of Warcraft: Forever.
-      </footer>
-    </main>
+    <Box>
+      <Text size="xs" tt="uppercase" c="dimmed" fw={500}>
+        {label}
+      </Text>
+      <Text size="sm" fw={600} c={c}>
+        {value ?? "—"}
+      </Text>
+    </Box>
   );
 }
