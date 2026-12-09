@@ -3,7 +3,12 @@ import asyncio
 import json
 
 from app.db import Base, SessionLocal, engine
-from app.services.etl import run_hourly_scan, seed_house_history, sync_recipes
+from app.services.etl import (
+    run_hourly_scan,
+    seed_default_watchlist,
+    seed_house_history,
+    sync_recipes,
+)
 from app.services.umbral_client import UmbralMarketClient
 
 
@@ -12,6 +17,7 @@ async def _run_sync(seed: bool) -> dict:
     db = SessionLocal()
     client = UmbralMarketClient()
     try:
+        seed_default_watchlist(db)
         seeded_days = 0
         synced_recipes = 0
         if seed:

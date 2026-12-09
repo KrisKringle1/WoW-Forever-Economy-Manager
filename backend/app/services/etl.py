@@ -30,15 +30,13 @@ DEFAULT_WATCHLIST = [
 
 
 def seed_default_watchlist(db: Session) -> int:
-    existing_ids = set(db.scalars(select(WatchlistItem.item_id)).all())
-    added = 0
+    """Seed the default watchlist only on a fresh database (so user deletions stick)."""
+    if db.scalar(select(WatchlistItem.item_id).limit(1)) is not None:
+        return 0
     for entry in DEFAULT_WATCHLIST:
-        if entry["item_id"] not in existing_ids:
-            db.add(WatchlistItem(**entry))
-            added += 1
-    if added:
-        db.commit()
-    return added
+        db.add(WatchlistItem(**entry))
+    db.commit()
+    return len(DEFAULT_WATCHLIST)
 
 
 async def sync_recipes(db: Session, client: UmbralMarketClient) -> int:
@@ -140,7 +138,6 @@ def _upsert_snapshots(db: Session, rows: list[dict]) -> None:
 
 async def run_hourly_scan(db: Session, client: UmbralMarketClient) -> dict:
     """Fetch latest hourly AH scan, persist snapshots, and evaluate sniper alerts."""
-    seed_default_watchlist(db)
     data = await client.get_items(
         region=settings.region,
         realm_set=settings.realm_set,

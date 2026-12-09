@@ -1,22 +1,20 @@
 import logging
 from contextlib import asynccontextmanager
+from typing import Literal
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Response, status
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.db import Base, SessionLocal, engine, get_db
-from app.models import AlertLog, Item, PriceSnapshot, Recipe, WatchlistItem
-from app.services.analytics import (
-    FISHING_ZONES,
-    compute_craft_arbitrage,
-    compute_price_stats,
-    format_copper,
-)
+from app.models import AlertLog, Item, PriceSnapshot
+from app.schemas import WatchlistCreate, WatchlistUpdate
+from app.services import market
+from app.services import watchlist as watchlist_service
+from app.services.analytics import format_copper
 from app.services.etl import (
     run_hourly_scan,
     seed_default_watchlist,
@@ -29,6 +27,8 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(na
 logger = logging.getLogger(__name__)
 
 scheduler = AsyncIOScheduler()
+
+CREDIT = {"credit": "Data by Umbral Market", "home": "https://umbralmarket.com/forever"}
 
 
 async def scheduled_ah_sync() -> None:
@@ -80,37 +80,6 @@ app.add_middleware(
 )
 
 
-class WatchlistCreate(BaseModel):
-    item_id: int
-    name: str
-    category: str = "flip"
-    z_threshold: float = 1.5
-    discount_pct_threshold: float = 20.0
-    notes: str = ""
-
-
-def _latest_prices_map(db: Session, house_id: int) -> dict[int, PriceSnapshot]:
-    latest_ts = db.scalar(
-        select(func.max(PriceSnapshot.ts)).where(
-            PriceSnapshot.house_id == house_id,
-            PriceSnapshot.granularity == "1h",
-        )
-    )
-    if not latest_ts:
-        latest_ts = db.scalar(
-            select(func.max(PriceSnapshot.ts)).where(PriceSnapshot.house_id == house_id)
-        )
-    if not latest_ts:
-        return {}
-    snaps = db.scalars(
-        select(PriceSnapshot).where(
-            PriceSnapshot.house_id == house_id,
-            PriceSnapshot.ts == latest_ts,
-        )
-    ).all()
-    return {s.item_id: s for s in snaps}
-
-
 @app.get("/health")
 def health() -> dict:
     return {
@@ -123,100 +92,128 @@ def health() -> dict:
     }
 
 
+# --- Watchlist CRUD -----------------------------------------------------------
+
+
 @app.get("/api/watchlist")
-def get_watchlist(db: Session = Depends(get_db)) -> list[dict]:
-    items = db.scalars(select(WatchlistItem).order_by(WatchlistItem.category, WatchlistItem.name)).all()
-    return [
-        {
-            "item_id": w.item_id,
-            "name": w.name,
-            "category": w.category,
-            "z_threshold": w.z_threshold,
-            "discount_pct_threshold": w.discount_pct_threshold,
-            "enabled": w.enabled,
-            "notes": w.notes,
-        }
-        for w in items
-    ]
+def list_watchlist(
+    include_market: bool = Query(default=True),
+    db: Session = Depends(get_db),
+) -> list[dict]:
+    return watchlist_service.list_watchlist(db, include_market=include_market)
+
+
+@app.get("/api/watchlist/{item_id}")
+def get_watchlist_item(item_id: int, db: Session = Depends(get_db)) -> dict:
+    watch = watchlist_service.get_watch(db, item_id)
+    if watch is None:
+        raise HTTPException(status_code=404, detail="Item is not on the watchlist")
+    return watch
 
 
 @app.post("/api/watchlist")
-def upsert_watchlist(payload: WatchlistCreate, db: Session = Depends(get_db)) -> dict:
-    existing = db.get(WatchlistItem, payload.item_id)
-    if existing:
-        existing.name = payload.name
-        existing.category = payload.category
-        existing.z_threshold = payload.z_threshold
-        existing.discount_pct_threshold = payload.discount_pct_threshold
-        existing.notes = payload.notes
-        existing.enabled = True
-    else:
-        db.add(WatchlistItem(**payload.model_dump()))
-    db.commit()
-    return {"status": "saved", "item_id": payload.item_id}
+def upsert_watchlist_item(
+    payload: WatchlistCreate,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> dict:
+    try:
+        watch, created = watchlist_service.upsert_watch(db, payload)
+    except watchlist_service.UnknownItemError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    response.status_code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
+    return watchlist_service.get_watch(db, watch.item_id)
+
+
+@app.patch("/api/watchlist/{item_id}")
+def update_watchlist_item(
+    item_id: int,
+    payload: WatchlistUpdate,
+    db: Session = Depends(get_db),
+) -> dict:
+    watch = watchlist_service.update_watch(db, item_id, payload)
+    if watch is None:
+        raise HTTPException(status_code=404, detail="Item is not on the watchlist")
+    return watchlist_service.get_watch(db, item_id)
+
+
+@app.delete("/api/watchlist/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_watchlist_item(item_id: int, db: Session = Depends(get_db)) -> Response:
+    if not watchlist_service.delete_watch(db, item_id):
+        raise HTTPException(status_code=404, detail="Item is not on the watchlist")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --- Items --------------------------------------------------------------------
+
+
+@app.get("/api/items/search")
+def search_items(
+    q: str = Query(min_length=1, max_length=100),
+    limit: int = Query(default=10, ge=1, le=50),
+    db: Session = Depends(get_db),
+) -> dict:
+    return {"query": q, "results": market.search_items(db, q, limit=limit)}
+
+
+@app.get("/api/items/{item_id}")
+def get_item(item_id: int, db: Session = Depends(get_db)) -> dict:
+    summary = market.get_item_summary(db, item_id)
+    if summary is None:
+        raise HTTPException(status_code=404, detail="Item not found")
+    return {**summary, **CREDIT}
+
+
+@app.get("/api/items/{item_id}/history")
+def get_item_history(
+    item_id: int,
+    days: int = Query(default=30, ge=1, le=90),
+    granularity: Literal["all", "1d", "1h"] = Query(default="all"),
+    db: Session = Depends(get_db),
+) -> dict:
+    base = select(PriceSnapshot).where(
+        PriceSnapshot.house_id == settings.house_id,
+        PriceSnapshot.item_id == item_id,
+    )
+    if granularity != "all":
+        base = base.where(PriceSnapshot.granularity == granularity)
+
+    newest = db.scalar(base.order_by(PriceSnapshot.ts.desc()).limit(1))
+    if newest is None:
+        raise HTTPException(status_code=404, detail="No price history found for item")
+
+    cutoff = newest.ts - days * 86_400
+    snaps = db.scalars(base.where(PriceSnapshot.ts >= cutoff).order_by(PriceSnapshot.ts)).all()
+    item = db.get(Item, item_id)
+    return {
+        "item_id": item_id,
+        "name": item.name if item else f"Item {item_id}",
+        "umbral_url": market.umbral_item_url(item_id),
+        **CREDIT,
+        "points": [
+            {
+                "ts": s.ts,
+                "granularity": s.granularity,
+                "min_buyout": s.min_buyout,
+                "market_value": s.market_value,
+                "median_price": s.median_price,
+                "quantity": s.quantity,
+                "sold_per_day": s.sold_per_day,
+            }
+            for s in snaps
+        ],
+    }
+
+
+# --- Analytics ----------------------------------------------------------------
 
 
 @app.get("/api/sniper/opportunities")
 def get_sniper_opportunities(db: Session = Depends(get_db)) -> dict:
-    latest_map = _latest_prices_map(db, settings.house_id)
-    watchlist = db.scalars(select(WatchlistItem).where(WatchlistItem.enabled.is_(True))).all()
-    items_meta = {
-        i.item_id: i
-        for i in db.scalars(
-            select(Item).where(Item.item_id.in_([w.item_id for w in watchlist]))
-        ).all()
-    }
-
-    opportunities = []
-    for watch in watchlist:
-        snap = latest_map.get(watch.item_id)
-        if not snap or snap.min_buyout <= 0:
-            continue
-        hist_prices = list(
-            db.scalars(
-                select(PriceSnapshot.median_price)
-                .where(
-                    PriceSnapshot.house_id == settings.house_id,
-                    PriceSnapshot.item_id == watch.item_id,
-                    PriceSnapshot.ts < snap.ts,
-                )
-                .order_by(PriceSnapshot.ts.desc())
-                .limit(30)
-            ).all()
-        )
-        stats = compute_price_stats(snap.min_buyout, hist_prices)
-        meta = items_meta.get(watch.item_id)
-        opportunities.append(
-            {
-                "item_id": watch.item_id,
-                "name": watch.name,
-                "category": watch.category,
-                "icon": meta.icon if meta else "",
-                "umbral_url": f"https://umbralmarket.com/forever/item/{watch.item_id}",
-                "min_buyout": snap.min_buyout,
-                "min_buyout_formatted": format_copper(snap.min_buyout),
-                "median_30d": stats.median,
-                "median_30d_formatted": format_copper(stats.median),
-                "z_score": stats.z_score,
-                "discount_pct": stats.discount_pct,
-                "quantity": snap.quantity,
-                "sold_per_day": snap.sold_per_day,
-                "is_deal": (
-                    stats.sample_count >= 3
-                    and (
-                        stats.discount_pct >= watch.discount_pct_threshold
-                        or (stats.std_dev > 0 and stats.z_score <= -abs(watch.z_threshold))
-                    )
-                ),
-            }
-        )
-
-    opportunities.sort(key=lambda x: x["discount_pct"], reverse=True)
     return {
         "house_id": settings.house_id,
-        "credit": "Data by Umbral Market",
-        "home": "https://umbralmarket.com/forever",
-        "items": opportunities,
+        **CREDIT,
+        "items": market.list_sniper_opportunities(db),
     }
 
 
@@ -226,145 +223,27 @@ def get_cook_vs_raw(
     limit: int = Query(default=25, ge=1, le=100),
     db: Session = Depends(get_db),
 ) -> dict:
-    latest_map = _latest_prices_map(db, settings.house_id)
-    price_lookup = {item_id: snap.min_buyout for item_id, snap in latest_map.items() if snap.min_buyout > 0}
-
-    query = select(Recipe)
-    if profession:
-        query = query.where(Recipe.profession == profession)
-    recipes = db.scalars(query).all()
-
-    results = []
-    for rec in recipes:
-        if not rec.product_item_id:
-            continue
-        arb = compute_craft_arbitrage(
-            recipe_id=rec.recipe_id,
-            recipe_name=rec.name,
-            profession=rec.profession,
-            product_item_id=rec.product_item_id,
-            product_qty=rec.product_qty,
-            reagents=rec.reagents,
-            price_lookup=price_lookup,
-            ah_cut_rate=settings.ah_cut_rate,
-        )
-        if arb is None:
-            continue
-        results.append(
-            {
-                "recipe_id": arb.recipe_id,
-                "name": arb.recipe_name,
-                "profession": arb.profession,
-                "product_item_id": arb.product_item_id,
-                "umbral_url": f"https://umbralmarket.com/forever/item/{arb.product_item_id}",
-                "product_qty": arb.product_qty,
-                "reagent_cost": arb.reagent_cost_copper,
-                "reagent_cost_formatted": format_copper(arb.reagent_cost_copper),
-                "net_revenue": arb.net_revenue_copper,
-                "net_revenue_formatted": format_copper(arb.net_revenue_copper),
-                "net_profit": arb.net_profit_copper,
-                "net_profit_formatted": format_copper(arb.net_profit_copper),
-                "roi_pct": arb.roi_pct,
-                "sold_per_day": latest_map[arb.product_item_id].sold_per_day
-                if arb.product_item_id in latest_map
-                else None,
-            }
-        )
-
-    results.sort(key=lambda r: r["net_profit"], reverse=True)
     return {
         "house_id": settings.house_id,
         "ah_cut_rate": settings.ah_cut_rate,
-        "credit": "Data by Umbral Market",
-        "home": "https://umbralmarket.com/forever",
-        "recipes": results[:limit],
+        **CREDIT,
+        "recipes": market.list_craft_arbitrage(db, profession=profession, limit=limit),
     }
 
 
 @app.get("/api/fishing/zones")
 def get_fishing_zones(db: Session = Depends(get_db)) -> dict:
-    latest_map = _latest_prices_map(db, settings.house_id)
-    zones_out = []
-    for zone in FISHING_ZONES:
-        gross_copper_hr = 0.0
-        drops_out = []
-        for drop in zone["drops"]:
-            snap = latest_map.get(drop["item_id"])
-            unit_price = snap.min_buyout if snap else 0
-            ev_copper = unit_price * drop["expected_per_hour"]
-            gross_copper_hr += ev_copper
-            drops_out.append(
-                {
-                    "item_id": drop["item_id"],
-                    "name": drop["name"],
-                    "umbral_url": f"https://umbralmarket.com/forever/item/{drop['item_id']}",
-                    "expected_per_hour": drop["expected_per_hour"],
-                    "unit_price": unit_price,
-                    "unit_price_formatted": format_copper(unit_price),
-                    "ev_copper_per_hour": round(ev_copper),
-                    "ev_formatted": format_copper(ev_copper),
-                }
-            )
-        net_copper_hr = round(gross_copper_hr * (1.0 - settings.ah_cut_rate))
-        zones_out.append(
-            {
-                "zone": zone["zone"],
-                "level_range": zone["level_range"],
-                "notes": zone["notes"],
-                "net_ev_copper_per_hour": net_copper_hr,
-                "net_ev_formatted": format_copper(net_copper_hr),
-                "drops": drops_out,
-            }
-        )
-    zones_out.sort(key=lambda z: z["net_ev_copper_per_hour"], reverse=True)
     return {
         "house_id": settings.house_id,
-        "credit": "Data by Umbral Market",
-        "home": "https://umbralmarket.com/forever",
-        "zones": zones_out,
-    }
-
-
-@app.get("/api/items/{item_id}/history")
-def get_item_history(
-    item_id: int,
-    days: int = Query(default=30, ge=1, le=90),
-    db: Session = Depends(get_db),
-) -> dict:
-    item = db.get(Item, item_id)
-    snaps = db.scalars(
-        select(PriceSnapshot)
-        .where(
-            PriceSnapshot.house_id == settings.house_id,
-            PriceSnapshot.item_id == item_id,
-        )
-        .order_by(PriceSnapshot.ts.desc())
-        .limit(days)
-    ).all()
-    if not snaps:
-        raise HTTPException(status_code=404, detail="No price history found for item")
-    points = [
-        {
-            "ts": s.ts,
-            "granularity": s.granularity,
-            "min_buyout": s.min_buyout,
-            "market_value": s.market_value,
-            "median_price": s.median_price,
-            "quantity": s.quantity,
-        }
-        for s in reversed(snaps)
-    ]
-    return {
-        "item_id": item_id,
-        "name": item.name if item else f"Item {item_id}",
-        "umbral_url": f"https://umbralmarket.com/forever/item/{item_id}",
-        "credit": "Data by Umbral Market",
-        "points": points,
+        **CREDIT,
+        "zones": market.list_fishing_zones(db),
     }
 
 
 @app.get("/api/alerts")
-def get_recent_alerts(limit: int = Query(default=25, ge=1, le=100), db: Session = Depends(get_db)) -> list[dict]:
+def get_recent_alerts(
+    limit: int = Query(default=25, ge=1, le=100), db: Session = Depends(get_db)
+) -> list[dict]:
     alerts = db.scalars(select(AlertLog).order_by(AlertLog.created_at.desc()).limit(limit)).all()
     return [
         {

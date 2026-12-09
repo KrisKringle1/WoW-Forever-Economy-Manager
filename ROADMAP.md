@@ -18,27 +18,27 @@ Tracking the evolution of `WoW-Forever-Economy-Manager` into a **real-time marke
 ## Phase 1 — Interactive Core & Discord Bot (Sprint 1)
 
 ### 1. Backend Watchlist CRUD & Global Search
-- [ ] `GET /api/watchlist` — list watched items with latest market stats
-- [ ] `POST /api/watchlist` — add item to watchlist with custom `z_threshold` / `discount_pct`
-- [ ] `PATCH /api/watchlist/{item_id}` — update thresholds or toggle active state
-- [ ] `DELETE /api/watchlist/{item_id}` — remove item from watchlist
-- [ ] `GET /api/items/search?q=...` — fuzzy/prefix item search across synced catalog
-- [ ] Unit & integration tests for Watchlist CRUD and item search
+- [x] `GET /api/watchlist` — list watched items with latest market stats
+- [x] `POST /api/watchlist` — add item to watchlist with custom `z_threshold` / `discount_pct`
+- [x] `PATCH /api/watchlist/{item_id}` — update thresholds or toggle active state
+- [x] `DELETE /api/watchlist/{item_id}` — remove item from watchlist
+- [x] `GET /api/items/search?q=...` — fuzzy/prefix item search across synced catalog
+- [x] Unit & integration tests for Watchlist CRUD and item search
 
 ### 2. Interactive Discord Bot (`backend/app/bot.py`)
-- [ ] Persistent `discord.py` bot service sharing SQLAlchemy DB & `services/analytics.py`
-- [ ] `/price <item>` — live buyout, 30d median, Z-score, supply, Umbral Market link
-- [ ] `/watch <item> [z_threshold] [discount_pct]` — add/update watchlist item
-- [ ] `/unwatch <item>` & `/watchlist` — remove or list watched items
-- [ ] `/arbitrage [cooking|alchemy]` — top profitable crafts
-- [ ] `/fishing` — fishing zone gold-per-hour rankings
-- [ ] Targeted DM / role / channel sniper alerts
-- [ ] `docker-compose.yml` service + `DISCORD_BOT_TOKEN` in `.env.example`
+- [x] Persistent `discord.py` bot service sharing SQLAlchemy DB & `services/analytics.py`
+- [x] `/price <item>` — live buyout, 30d median, Z-score, supply, Umbral Market link
+- [x] `/watch <item> [z_threshold] [discount_pct]` — add/update watchlist item
+- [x] `/unwatch <item>` & `/watchlist` — remove or list watched items
+- [x] `/arbitrage [cooking|alchemy]` — top profitable crafts
+- [x] `/fishing` — fishing zone gold-per-hour rankings
+- [x] Targeted DM / role / channel sniper alerts
+- [x] `docker-compose.yml` service + `DISCORD_BOT_TOKEN` in `.env.example`
 
 ### 3. Frontend Watchlist UI, Search & Upgraded Charts
-- [ ] Global item search bar wired to `/api/items/search`
-- [ ] Watchlist management UI (add, edit thresholds, remove)
-- [ ] Upgraded `PriceChart` in `frontend/app/page.tsx`:
+- [x] Global item search bar wired to `/api/items/search`
+- [x] Watchlist management UI (add, edit thresholds, remove)
+- [x] Upgraded `PriceChart` (`frontend/components/PriceChart.tsx`):
   - `min_buyout` vs. `median_price` series
   - Historical mean + Z-score bands
   - Interactive hover tooltips

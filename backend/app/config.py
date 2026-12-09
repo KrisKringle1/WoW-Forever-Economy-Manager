@@ -6,6 +6,7 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        env_ignore_empty=True,  # Blank values in .env (e.g. DISCORD_GUILD_ID=) use defaults
     )
 
     # WoW: Forever target market (default: US PvP Alliance -> House 110)
@@ -23,6 +24,14 @@ class Settings(BaseSettings):
 
     # Discord Sniper Webhook (optional; logs dry-run alerts when empty)
     discord_webhook_url: str = ""
+
+    # Discord Bot (python -m app.bot). Leave the webhook empty when the bot posts alerts
+    # to the same channel, otherwise alerts are delivered twice.
+    discord_bot_token: str = ""
+    discord_guild_id: int | None = None  # Sync slash commands instantly to one server
+    discord_alert_channel_id: int | None = None  # Channel for sniper alert relay
+    discord_alert_role_id: int | None = None  # Role to @mention on alerts
+    bot_alert_poll_seconds: int = 60
 
     # Sniper thresholds
     default_z_threshold: float = 1.5

@@ -1,9 +1,14 @@
-from datetime import datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import JSON, Boolean, DateTime, Float, Index, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
+
+
+def _utcnow() -> datetime:
+    """Naive UTC timestamp (matches existing stored values)."""
+    return datetime.now(UTC).replace(tzinfo=None)
 
 
 class Item(Base):
@@ -51,6 +56,20 @@ class WatchlistItem(Base):
     notes: Mapped[str] = mapped_column(String(255), default="")
 
 
+class AlertSubscription(Base):
+    """A Discord user subscribed to DM sniper alerts for a watched item."""
+
+    __tablename__ = "alert_subscriptions"
+    __table_args__ = (
+        UniqueConstraint("item_id", "discord_user_id", name="uq_subscription_item_user"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    item_id: Mapped[int] = mapped_column(Integer, index=True)
+    discord_user_id: Mapped[str] = mapped_column(String(32), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+
+
 class AlertLog(Base):
     __tablename__ = "alert_logs"
 
@@ -64,7 +83,7 @@ class AlertLog(Base):
     z_score: Mapped[float] = mapped_column(Float)
     discount_pct: Mapped[float] = mapped_column(Float)
     sent_to_discord: Mapped[bool] = mapped_column(Boolean, default=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
 
 
 class Recipe(Base):
