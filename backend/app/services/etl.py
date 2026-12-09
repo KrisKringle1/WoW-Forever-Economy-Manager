@@ -30,11 +30,43 @@ DEFAULT_WATCHLIST = [
 
 
 def seed_default_watchlist(db: Session) -> int:
-    """Seed the default watchlist only on a fresh database (so user deletions stick)."""
-    if db.scalar(select(WatchlistItem.item_id).limit(1)) is not None:
+    """Seed the default watchlist once, tracked via an EtlRun initialization marker."""
+    already_seeded = (
+        db.scalar(
+            select(EtlRun.id)
+            .where(EtlRun.run_type == "watchlist_seed", EtlRun.status == "success")
+            .limit(1)
+        )
+        is not None
+    )
+    if already_seeded:
         return 0
+
+    now = datetime.now(UTC).replace(tzinfo=None)
+    if db.scalar(select(WatchlistItem.item_id).limit(1)) is not None:
+        db.add(
+            EtlRun(
+                run_type="watchlist_seed",
+                status="success",
+                started_at=now,
+                finished_at=now,
+                items_synced=0,
+            )
+        )
+        db.commit()
+        return 0
+
     for entry in DEFAULT_WATCHLIST:
         db.add(WatchlistItem(**entry))
+    db.add(
+        EtlRun(
+            run_type="watchlist_seed",
+            status="success",
+            started_at=now,
+            finished_at=now,
+            items_synced=len(DEFAULT_WATCHLIST),
+        )
+    )
     db.commit()
     return len(DEFAULT_WATCHLIST)
 

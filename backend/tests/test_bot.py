@@ -1,3 +1,4 @@
+import pytest
 from sqlalchemy.orm import Session
 
 from app import bot, bot_embeds
@@ -108,3 +109,44 @@ def test_command_tree_registers_all_commands() -> None:
     client = bot.ForeverBot()
     names = {c.name for c in client.tree.get_commands()}
     assert names == {"price", "watch", "unwatch", "watchlist", "arbitrage", "fishing", "browse"}
+
+
+@pytest.mark.asyncio
+async def test_deliver_alert_retries_failed_dm_without_duplicating_succeeded() -> None:
+    import discord
+
+    client = bot.ForeverBot()
+    sent_to: list[str] = []
+    fail_once = True
+
+    class _FakeUser:
+        def __init__(self, uid: str) -> None:
+            self.uid = uid
+
+        async def send(self, **_kwargs) -> None:
+            nonlocal fail_once
+            if self.uid == "222" and fail_once:
+                fail_once = False
+                resp = type("Resp", (), {"status": 503, "reason": "Unavailable"})()
+                raise discord.HTTPException(resp, "transient error")
+            sent_to.append(self.uid)
+
+    client.get_user = lambda uid: _FakeUser(str(uid))  # type: ignore[method-assign]
+    alert = {
+        "id": 42,
+        "item_id": 13926,
+        "item_name": "Golden Pearl",
+        "icon": "inv_misc_orb_03",
+        "min_buyout": 6000,
+        "baseline_median": 10000.0,
+        "z_score": -2.0,
+        "discount_pct": 40.0,
+        "subscribers": ["111", "222"],
+    }
+
+    assert await client._deliver_alert(alert) is False
+    assert sent_to == ["111"]
+
+    # Retry delivers only to 222 without duplicating 111
+    assert await client._deliver_alert(alert) is True
+    assert sent_to == ["111", "222"]

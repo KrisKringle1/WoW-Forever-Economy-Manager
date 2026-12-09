@@ -152,6 +152,7 @@ class ForeverBot(discord.Client):
         super().__init__(intents=discord.Intents.default())
         self.tree = app_commands.CommandTree(self)
         self.alert_cursor = 0
+        self._delivered_targets: dict[int, set[str]] = {}
         register_commands(self.tree)
 
     async def setup_hook(self) -> None:
@@ -181,14 +182,17 @@ class ForeverBot(discord.Client):
             logger.exception("Failed to load pending alerts")
             return
         for alert in alerts:
-            await self._deliver_alert(alert)
-            self.alert_cursor = alert["id"]
+            if await self._deliver_alert(alert):
+                self._delivered_targets.pop(alert["id"], None)
+                self.alert_cursor = alert["id"]
+            else:
+                break
 
     @relay_alerts.before_loop
     async def _before_relay(self) -> None:
         await self.wait_until_ready()
 
-    async def _deliver_alert(self, alert: dict) -> None:
+    async def _deliver_alert(self, alert: dict) -> bool:
         embed = bot_embeds.alert_embed(
             item_id=alert["item_id"],
             item_name=alert["item_name"],
@@ -198,7 +202,10 @@ class ForeverBot(discord.Client):
             z_score=alert["z_score"],
             discount_pct=alert["discount_pct"],
         )
-        if settings.discord_alert_channel_id:
+        delivered = self._delivered_targets.setdefault(alert["id"], set())
+        had_failure = False
+
+        if settings.discord_alert_channel_id and "channel" not in delivered:
             channel = self.get_channel(settings.discord_alert_channel_id)
             if isinstance(channel, discord.abc.Messageable):
                 role_id = settings.discord_alert_role_id
@@ -208,17 +215,31 @@ class ForeverBot(discord.Client):
                         embed=embed,
                         allowed_mentions=discord.AllowedMentions(roles=True),
                     )
+                    delivered.add("channel")
                 except discord.HTTPException:
+                    had_failure = True
                     logger.exception("Failed to post alert %s to channel", alert["id"])
             else:
+                had_failure = True
                 logger.warning("Alert channel %s not found", settings.discord_alert_channel_id)
 
         for user_id in alert["subscribers"]:
+            key = f"dm:{user_id}"
+            if key in delivered:
+                continue
             try:
                 user = self.get_user(int(user_id)) or await self.fetch_user(int(user_id))
                 await user.send(embed=embed)
+                delivered.add(key)
+            except discord.Forbidden:
+                # User has DMs disabled; don't block other alerts retrying permanently.
+                delivered.add(key)
+                logger.warning("DMs disabled for user %s on alert %s", user_id, alert["id"])
             except discord.HTTPException:
+                had_failure = True
                 logger.warning("Could not DM alert %s to user %s", alert["id"], user_id)
+
+        return not had_failure
 
 
 async def item_autocomplete(

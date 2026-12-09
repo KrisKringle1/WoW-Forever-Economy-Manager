@@ -1,9 +1,9 @@
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from app.models import EtlRun, Recipe
-from app.services.etl import sync_recipes
+from app.models import EtlRun, Recipe, WatchlistItem
+from app.services.etl import seed_default_watchlist, sync_recipes
 
 
 class _StubUmbralClient:
@@ -44,3 +44,20 @@ async def test_sync_recipes_records_etl_run_and_skips_failing_profession(
     assert run is not None
     assert run.status == "success"
     assert run.items_synced == 1
+
+
+def test_seed_default_watchlist_does_not_reseed_after_full_deletion(seeded_db: Session) -> None:
+    # Clear pre-seeded items and any marker, then verify seeding runs once and sticks.
+    seeded_db.execute(delete(WatchlistItem))
+    seeded_db.commit()
+
+    added = seed_default_watchlist(seeded_db)
+    assert added > 0
+
+    # User deletes every watchlist item
+    seeded_db.execute(delete(WatchlistItem))
+    seeded_db.commit()
+
+    # Subsequent startup must NOT repopulate defaults
+    assert seed_default_watchlist(seeded_db) == 0
+    assert seeded_db.scalars(select(WatchlistItem)).all() == []
