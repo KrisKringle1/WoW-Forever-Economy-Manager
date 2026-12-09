@@ -127,3 +127,17 @@ def test_health_includes_catalog_and_sync_telemetry(client: TestClient) -> None:
     assert body["status"] == "ok"
     assert body["catalog"]["items"] >= 3
     assert "last_sync" in body
+
+
+def test_item_seasonality_endpoint(client: TestClient) -> None:
+    resp = client.get("/api/items/13926/seasonality?days=30")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["item_id"] == 13926
+    assert body["sample_count"] > 0
+    assert body["best_buy_window"] is not None
+    assert body["best_sell_window"] is not None
+    assert len(body["cells"]) >= 1
+
+    missing = client.get("/api/items/999999/seasonality")
+    assert missing.status_code == 404

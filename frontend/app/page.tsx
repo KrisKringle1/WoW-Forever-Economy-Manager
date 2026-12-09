@@ -1,41 +1,34 @@
 "use client";
 
 import {
-  ActionIcon,
   Alert,
   Anchor,
   Badge,
   Box,
   Button,
-  Card,
-  Collapse,
   Container,
   Divider,
   Group,
   Paper,
-  Select,
   SimpleGrid,
   Stack,
-  Switch,
-  Table,
+  Tabs,
   Text,
   Title,
   Tooltip,
 } from "@mantine/core";
-import {
-  IconAlertCircle,
-  IconChevronDown,
-  IconChevronRight,
-  IconExternalLink,
-  IconPlus,
-  IconRefresh,
-} from "@tabler/icons-react";
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { IconAlertCircle, IconExternalLink, IconPlus, IconRefresh } from "@tabler/icons-react";
+import { useEffect, useMemo, useState } from "react";
 
+import ArbitrageTable from "@/components/ArbitrageTable";
+import BacktesterPanel from "@/components/BacktesterPanel";
+import FishingZonesGrid from "@/components/FishingZonesGrid";
 import ItemSearch from "@/components/ItemSearch";
 import PriceChart from "@/components/PriceChart";
+import SeasonalityHeatmap from "@/components/SeasonalityHeatmap";
+import TradeLedger from "@/components/TradeLedger";
 import WatchlistTable from "@/components/WatchlistTable";
-import { API_BASE, type CraftStep, type SearchResult, type WatchlistUpdate } from "@/lib/api";
+import { API_BASE, type SearchResult, type WatchlistUpdate } from "@/lib/api";
 import {
   useAddWatchMutation,
   useArbitrage,
@@ -44,6 +37,7 @@ import {
   useHealth,
   useItemFacets,
   useItemHistory,
+  useItemSeasonality,
   useItemSummary,
   useSniperOpportunities,
   useSyncMutation,
@@ -51,44 +45,11 @@ import {
   useWatchlist,
 } from "@/lib/queries";
 
-function liquidityColor(tier?: string) {
-  if (tier === "high") return "teal";
-  if (tier === "medium") return "yellow";
-  return "gray";
-}
-
-function CraftTreeNode({ step, depth = 0 }: { step: CraftStep; depth?: number }) {
-  return (
-    <Box pl={depth * 18} py={2}>
-      <Group gap="xs" wrap="nowrap">
-        <Badge size="xs" variant="light" color={step.action === "craft" ? "teal" : "blue"}>
-          {step.action}
-        </Badge>
-        <Text size="xs" c="gray.2">
-          {step.qty}× {step.item_name}
-        </Text>
-        <Text size="xs" c="dimmed">
-          @ {step.unit_cost_formatted} = {step.total_cost_formatted}
-        </Text>
-        {step.action === "craft" && step.profession && (
-          <Text size="xs" c="teal.4" tt="capitalize">
-            ({step.profession})
-          </Text>
-        )}
-      </Group>
-      {step.children.map((c) => (
-        <CraftTreeNode key={`${step.item_id}-${c.item_id}`} step={c} depth={depth + 1} />
-      ))}
-    </Box>
-  );
-}
-
 export default function DashboardPage() {
   const [selected, setSelected] = useState<{ id: number; name: string } | null>(null);
   const [historyDays, setHistoryDays] = useState(30);
   const [profFilter, setProfFilter] = useState<string>("all");
   const [hideLowLiquidity, setHideLowLiquidity] = useState(false);
-  const [expandedRecipeId, setExpandedRecipeId] = useState<number | null>(null);
 
   const minLiq = hideLowLiquidity ? 35 : undefined;
 
@@ -104,6 +65,7 @@ export default function DashboardPage() {
   );
   const itemQuery = useItemSummary(selected?.id ?? null);
   const historyQuery = useItemHistory(selected?.id ?? null, historyDays);
+  const seasonalityQuery = useItemSeasonality(selected?.id ?? null, historyDays);
 
   const addWatch = useAddWatchMutation();
   const updateWatch = useUpdateWatchMutation();
@@ -200,6 +162,16 @@ export default function DashboardPage() {
           </Alert>
         )}
 
+        <Tabs defaultValue="market" keepMounted={false}>
+          <Tabs.List mb="md">
+            <Tabs.Tab value="market">Market &amp; Sniper</Tabs.Tab>
+            <Tabs.Tab value="ledger">Trade Ledger</Tabs.Tab>
+            <Tabs.Tab value="backtester">Strategy Backtester</Tabs.Tab>
+          </Tabs.List>
+
+          <Tabs.Panel value="market">
+            <Stack gap="xl">
+
         {/* Selected item stats + chart */}
         <Paper withBorder p="md" radius="md" bg="dark.7">
           {summary && (
@@ -252,6 +224,11 @@ export default function DashboardPage() {
             onDaysChange={setHistoryDays}
             loading={historyQuery.isFetching}
           />
+          {seasonalityQuery.data && seasonalityQuery.data.cells.length > 0 && (
+            <Box mt="md">
+              <SeasonalityHeatmap data={seasonalityQuery.data} />
+            </Box>
+          )}
         </Paper>
 
         {/* Watchlist management + sniper feed */}
@@ -279,215 +256,32 @@ export default function DashboardPage() {
         </Box>
 
         {/* Fishing Zone Gold/Hr Planner */}
-        <Box>
-          <Title order={4} c="white" mb="sm">
-            Fishing Zone Gold/Hr Planner
-          </Title>
-          <SimpleGrid cols={{ base: 1, sm: 2, lg: 4 }} spacing="md">
-            {(fishingQuery.data?.zones ?? []).map((z) => (
-              <Card key={z.zone} withBorder padding="md" radius="md" bg="dark.7">
-                <Group justify="space-between" align="flex-start" wrap="nowrap" gap="xs">
-                  <Box>
-                    <Text fw={600} c="white" size="sm">
-                      {z.zone}
-                    </Text>
-                    <Text size="xs" c="dimmed">
-                      Lvl {z.level_range}
-                    </Text>
-                  </Box>
-                  <Badge color="yellow" variant="light" size="md" style={{ flexShrink: 0 }}>
-                    {z.net_ev_formatted}/hr
-                  </Badge>
-                </Group>
-                <Text size="xs" c="dimmed" mt="xs">
-                  {z.notes}
-                </Text>
-                <Divider color="dark.5" my="xs" />
-                <Stack gap={4}>
-                  {z.drops.map((d) => (
-                    <Group key={d.item_id} justify="space-between" gap="xs">
-                      <Anchor
-                        component="button"
-                        type="button"
-                        size="xs"
-                        c="gray.3"
-                        onClick={() => setSelected({ id: d.item_id, name: d.name })}
-                      >
-                        {d.name} ({d.expected_per_hour}/hr)
-                      </Anchor>
-                      <Text size="xs" c="dimmed">
-                        {d.ev_formatted}
-                      </Text>
-                    </Group>
-                  ))}
-                </Stack>
-              </Card>
-            ))}
-          </SimpleGrid>
-        </Box>
+        <FishingZonesGrid
+          zones={fishingQuery.data?.zones ?? []}
+          onSelectItem={setSelected}
+        />
 
         {/* Craft vs. Raw Arbitrage */}
-        <Box>
-          <Group justify="space-between" align="center" mb="sm" wrap="wrap" gap="sm">
-            <Title order={4} c="white">
-              Crafting Arbitrage DAG (After 5% AH Cut)
-            </Title>
-            <Group gap="sm" wrap="wrap">
-              <Switch
-                size="xs"
-                label="Hide low liquidity"
-                checked={hideLowLiquidity}
-                onChange={(e) => setHideLowLiquidity(e.currentTarget.checked)}
-              />
-              <Select
-                size="xs"
-                w={160}
-                value={profFilter}
-                onChange={(v) => setProfFilter(v ?? "all")}
-                data={[
-                  { label: "All Professions", value: "all" },
-                  ...(facetsQuery.data?.professions ?? ["cooking", "alchemy"]).map((p) => ({
-                    value: p,
-                    label: p.replace("_", " ").replace(/\b\w/g, (m) => m.toUpperCase()),
-                  })),
-                ]}
-              />
-            </Group>
-          </Group>
+        <ArbitrageTable
+          recipes={arbitrageQuery.data?.recipes ?? []}
+          professions={facetsQuery.data?.professions ?? ["cooking", "alchemy"]}
+          profFilter={profFilter}
+          onProfFilterChange={setProfFilter}
+          hideLowLiquidity={hideLowLiquidity}
+          onHideLowLiquidityChange={setHideLowLiquidity}
+          onSelectItem={setSelected}
+        />
+            </Stack>
+          </Tabs.Panel>
 
-          <Paper withBorder radius="md" style={{ overflow: "hidden" }} bg="dark.7">
-            <Table.ScrollContainer minWidth={780}>
-              <Table highlightOnHover verticalSpacing="xs" horizontalSpacing="sm">
-                <Table.Thead>
-                  <Table.Tr>
-                    <Table.Th w={32} />
-                    <Table.Th>Recipe</Table.Th>
-                    <Table.Th>Profession</Table.Th>
-                    <Table.Th>Reagent Cost</Table.Th>
-                    <Table.Th>Net Sale (95%)</Table.Th>
-                    <Table.Th>Net Profit</Table.Th>
-                    <Table.Th>ROI</Table.Th>
-                    <Table.Th>Liquidity</Table.Th>
-                  </Table.Tr>
-                </Table.Thead>
-                <Table.Tbody>
-                  {(arbitrageQuery.data?.recipes ?? []).map((r) => {
-                    const isOpen = expandedRecipeId === r.recipe_id;
-                    const hasSteps = Boolean(r.craft_steps && r.craft_steps.length > 0);
-                    return (
-                      <Fragment key={r.recipe_id}>
-                        <Table.Tr
-                          onClick={() => setSelected({ id: r.product_item_id, name: r.name })}
-                          style={{ cursor: "pointer" }}
-                        >
-                          <Table.Td onClick={(e) => e.stopPropagation()}>
-                            {hasSteps && (
-                              <ActionIcon
-                                size="xs"
-                                variant="subtle"
-                                color="gray"
-                                aria-label="Toggle craft steps"
-                                onClick={() =>
-                                  setExpandedRecipeId(isOpen ? null : r.recipe_id)
-                                }
-                              >
-                                {isOpen ? (
-                                  <IconChevronDown size={14} />
-                                ) : (
-                                  <IconChevronRight size={14} />
-                                )}
-                              </ActionIcon>
-                            )}
-                          </Table.Td>
-                          <Table.Td>
-                            <Group gap={6} wrap="nowrap">
-                              <Anchor
-                                href={r.umbral_url}
-                                target="_blank"
-                                rel="noreferrer"
-                                size="sm"
-                                fw={500}
-                                c="white"
-                                onClick={(e) => e.stopPropagation()}
-                              >
-                                {r.name}
-                              </Anchor>
-                              {r.product_qty > 1 && (
-                                <Text span size="xs" c="dimmed">
-                                  ×{r.product_qty}
-                                </Text>
-                              )}
-                              {(r.savings_vs_direct ?? 0) > 0 && (
-                                <Badge size="xs" color="teal" variant="light">
-                                  DAG -{r.savings_vs_direct_formatted}
-                                </Badge>
-                              )}
-                            </Group>
-                          </Table.Td>
-                          <Table.Td tt="capitalize">
-                            <Text size="sm" c="gray.3">
-                              {r.profession.replace("_", " ")}
-                            </Text>
-                          </Table.Td>
-                          <Table.Td>
-                            <Text size="sm" c="gray.3">
-                              {r.reagent_cost_formatted}
-                            </Text>
-                          </Table.Td>
-                          <Table.Td>
-                            <Text size="sm" c="gray.3">
-                              {r.net_revenue_formatted}
-                            </Text>
-                          </Table.Td>
-                          <Table.Td>
-                            <Text size="sm" fw={600} c={r.net_profit > 0 ? "teal.4" : "red.4"}>
-                              {r.net_profit_formatted}
-                            </Text>
-                          </Table.Td>
-                          <Table.Td>
-                            <Text size="sm" c="gray.3">
-                              {r.roi_pct.toFixed(1)}%
-                            </Text>
-                          </Table.Td>
-                          <Table.Td>
-                            <Group gap={6} wrap="nowrap">
-                              <Badge
-                                size="xs"
-                                variant="light"
-                                color={liquidityColor(r.liquidity_tier)}
-                              >
-                                {r.liquidity_tier ?? "low"}
-                              </Badge>
-                              <Text size="xs" c="dimmed">
-                                {r.sold_per_day !== null ? `${r.sold_per_day.toFixed(1)}/d` : "—"}
-                              </Text>
-                            </Group>
-                          </Table.Td>
-                        </Table.Tr>
-                        {hasSteps && (
-                          <Table.Tr>
-                            <Table.Td colSpan={8} p={0} style={{ border: isOpen ? undefined : 0 }}>
-                              <Collapse in={isOpen}>
-                                <Box px="md" py="xs" bg="dark.8">
-                                  <Text size="xs" fw={600} c="dimmed" mb={4}>
-                                    Optimal Craft Path (Make vs. Buy)
-                                  </Text>
-                                  {r.craft_steps!.map((step) => (
-                                    <CraftTreeNode key={step.item_id} step={step} />
-                                  ))}
-                                </Box>
-                              </Collapse>
-                            </Table.Td>
-                          </Table.Tr>
-                        )}
-                      </Fragment>
-                    );
-                  })}
-                </Table.Tbody>
-              </Table>
-            </Table.ScrollContainer>
-          </Paper>
-        </Box>
+          <Tabs.Panel value="ledger">
+            <TradeLedger />
+          </Tabs.Panel>
+
+          <Tabs.Panel value="backtester">
+            <BacktesterPanel selectedItem={selected} />
+          </Tabs.Panel>
+        </Tabs>
 
         <Divider color="dark.5" />
         <Text size="xs" c="dimmed" ta="center">

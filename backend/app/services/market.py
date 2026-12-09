@@ -13,6 +13,7 @@ from app.services.analytics import (
     PriceStats,
     compute_liquidity_score,
     compute_price_stats,
+    compute_seasonality,
     format_copper,
     resolve_craft_dag,
     should_trigger_sniper,
@@ -457,3 +458,39 @@ def list_fishing_zones(db: Session, house_id: int | None = None) -> list[dict]:
         )
     zones_out.sort(key=lambda z: z["net_ev_copper_per_hour"], reverse=True)
     return zones_out
+
+
+def get_item_seasonality(
+    db: Session,
+    item_id: int,
+    days: int = 30,
+    house_id: int | None = None,
+) -> dict | None:
+    house_id = house_id or settings.house_id
+    base = select(PriceSnapshot).where(
+        PriceSnapshot.house_id == house_id,
+        PriceSnapshot.item_id == item_id,
+        PriceSnapshot.granularity == "1h",
+    )
+    newest = db.scalar(base.order_by(PriceSnapshot.ts.desc()).limit(1))
+    if newest is None:
+        # Fall back to any granularity if 1h snapshots haven't accumulated yet.
+        base = select(PriceSnapshot).where(
+            PriceSnapshot.house_id == house_id,
+            PriceSnapshot.item_id == item_id,
+        )
+        newest = db.scalar(base.order_by(PriceSnapshot.ts.desc()).limit(1))
+        if newest is None:
+            return None
+
+    cutoff = newest.ts - days * 86_400
+    snaps = db.scalars(base.where(PriceSnapshot.ts >= cutoff).order_by(PriceSnapshot.ts)).all()
+    item = db.get(Item, item_id)
+    result = compute_seasonality([(s.ts, s.min_buyout, s.quantity) for s in snaps])
+    return {
+        "item_id": item_id,
+        "name": item.name if item else f"Item {item_id}",
+        "days": days,
+        "umbral_url": umbral_item_url(item_id),
+        **result,
+    }

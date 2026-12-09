@@ -3,6 +3,7 @@ from app.services.analytics import (
     compute_craft_arbitrage,
     compute_liquidity_score,
     compute_price_stats,
+    compute_seasonality,
     format_copper,
     resolve_craft_dag,
     should_trigger_sniper,
@@ -145,3 +146,18 @@ def test_resolve_craft_dag_uses_whole_batch_arithmetic() -> None:
     assert res is not None
     assert res.optimal_reagent_cost_copper == 250
     assert res.steps[0].action == "buy"
+
+
+def test_compute_seasonality_aggregates_by_day_and_hour() -> None:
+    from datetime import UTC, datetime
+
+    t_dip = int(datetime(2026, 12, 7, 4, 0, tzinfo=UTC).timestamp())   # Mon 04:00 UTC
+    t_peak = int(datetime(2026, 12, 9, 20, 0, tzinfo=UTC).timestamp())  # Wed 20:00 UTC
+    res = compute_seasonality([(t_dip, 5000, 30), (t_peak, 15000, 10)])
+    assert res["sample_count"] == 2
+    assert res["overall_mean_copper"] == 10000
+    assert res["best_buy_window"]["day_name"] == "Mon"
+    assert res["best_buy_window"]["hour_of_day"] == 4
+    assert res["best_sell_window"]["day_name"] == "Wed"
+    assert res["best_sell_window"]["hour_of_day"] == 20
+    assert compute_seasonality([])["cells"] == []

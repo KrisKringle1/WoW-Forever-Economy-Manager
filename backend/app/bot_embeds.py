@@ -195,3 +195,66 @@ def alert_embed(
         embed.set_thumbnail(url=icon_url(icon))
     embed.set_footer(text=FOOTER)
     return embed
+
+
+def pnl_embed(summary: dict) -> discord.Embed:
+    realized = summary["total_realized_pnl_copper"]
+    color = COLOR_DEAL if realized >= 0 else 0xEF4444
+    embed = discord.Embed(
+        title=f"📒 Portfolio & P&L — {MARKET_LABEL}",
+        description=(
+            f"**Trades:** {summary['trade_count']} | "
+            f"**Win Rate:** {summary['win_rate_pct']:.1f}% | "
+            f"**Open Positions:** {summary['open_positions_count']}"
+        ),
+        color=color,
+    )
+    embed.add_field(
+        name="Realized P&L",
+        value=summary["total_realized_pnl_formatted"],
+        inline=True,
+    )
+    embed.add_field(
+        name="Unrealized P&L",
+        value=summary["total_unrealized_pnl_formatted"],
+        inline=True,
+    )
+    embed.add_field(
+        name="Net Sales",
+        value=summary["total_sold_net_formatted"],
+        inline=True,
+    )
+    open_pos = [p for p in summary["positions"] if p["open_qty"] > 0][:6]
+    if open_pos:
+        lines = [
+            f"• **{p['item_name']}** ({p['open_qty']}×) — Avg `{p['avg_cost_formatted']}` | Unrealized `{p['unrealized_pnl_formatted']}`"
+            for p in open_pos
+        ]
+        embed.add_field(name="Top Open Positions", value="\n".join(lines), inline=False)
+    embed.set_footer(text=FOOTER)
+    return embed
+
+
+def seasonality_embed(data: dict) -> discord.Embed:
+    embed = discord.Embed(
+        title=f"🗓️ Raid-Night Seasonality: {data['name']}",
+        url=data["umbral_url"],
+        description=f"Last {data['days']}d ({data['sample_count']} samples) · Mean: **{data['overall_mean_formatted']}** (UTC)",
+        color=COLOR_NEUTRAL,
+    )
+    buy_w = data.get("best_buy_window")
+    sell_w = data.get("best_sell_window")
+    if buy_w:
+        embed.add_field(
+            name="🟢 Best Buy Window",
+            value=f"{buy_w['day_name']} {buy_w['hour_of_day']:02d}:00 UTC\n`{buy_w['avg_price_formatted']}` ({buy_w['relative_pct']:+.1f}%)",
+            inline=True,
+        )
+    if sell_w:
+        embed.add_field(
+            name="🔴 Peak Sell Window",
+            value=f"{sell_w['day_name']} {sell_w['hour_of_day']:02d}:00 UTC\n`{sell_w['avg_price_formatted']}` ({sell_w['relative_pct']:+.1f}%)",
+            inline=True,
+        )
+    embed.set_footer(text=FOOTER)
+    return embed

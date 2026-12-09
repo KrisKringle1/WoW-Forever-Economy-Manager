@@ -3,7 +3,14 @@
 import { notifications } from "@mantine/notifications";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { api, type SearchParams, type WatchlistCreate, type WatchlistUpdate } from "@/lib/api";
+import {
+  api,
+  type BacktestRequest,
+  type SearchParams,
+  type TradeCreate,
+  type WatchlistCreate,
+  type WatchlistUpdate,
+} from "@/lib/api";
 
 export const queryKeys = {
   health: ["health"] as const,
@@ -15,6 +22,9 @@ export const queryKeys = {
   fishing: ["fishing", "zones"] as const,
   item: (itemId: number | null) => ["item", itemId] as const,
   history: (itemId: number | null, days: number) => ["history", itemId, days] as const,
+  seasonality: (itemId: number | null, days: number) => ["seasonality", itemId, days] as const,
+  ledger: ["ledger"] as const,
+  ledgerSummary: ["ledger", "summary"] as const,
   search: (params: SearchParams) =>
     [
       "items",
@@ -95,6 +105,87 @@ export function useItemHistory(itemId: number | null, days: number) {
     queryFn: () => api.history(itemId!, days),
     enabled: itemId !== null,
     placeholderData: keepPreviousData,
+  });
+}
+
+export function useItemSeasonality(itemId: number | null, days: number) {
+  return useQuery({
+    queryKey: queryKeys.seasonality(itemId, days),
+    queryFn: () => api.seasonality(itemId!, days),
+    enabled: itemId !== null,
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useLedger() {
+  return useQuery({
+    queryKey: queryKeys.ledger,
+    queryFn: () => api.ledger(),
+  });
+}
+
+export function useLedgerSummary() {
+  return useQuery({
+    queryKey: queryKeys.ledgerSummary,
+    queryFn: () => api.ledgerSummary(),
+  });
+}
+
+export function useCreateTradeMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: TradeCreate) => api.createTrade(payload),
+    onSuccess: (t) => {
+      void qc.invalidateQueries({ queryKey: queryKeys.ledger });
+      void qc.invalidateQueries({ queryKey: queryKeys.ledgerSummary });
+      notifications.show({
+        color: "teal",
+        title: "Trade logged",
+        message: `${t.side.toUpperCase()} ${t.quantity}× ${t.item_name}`,
+      });
+    },
+    onError: (err) => notifyError("Failed to log trade", err),
+  });
+}
+
+export function useDeleteTradeMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (tradeId: number) => api.deleteTrade(tradeId),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.ledger });
+      void qc.invalidateQueries({ queryKey: queryKeys.ledgerSummary });
+      notifications.show({
+        color: "gray",
+        title: "Trade removed",
+        message: "Ledger entry deleted",
+      });
+    },
+    onError: (err) => notifyError("Failed to delete trade", err),
+  });
+}
+
+export function useImportTradesMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (csvText: string) => api.importTradesCsv(csvText),
+    onSuccess: (res) => {
+      void qc.invalidateQueries({ queryKey: queryKeys.ledger });
+      void qc.invalidateQueries({ queryKey: queryKeys.ledgerSummary });
+      notifications.show({
+        color: res.errors.length > 0 ? "yellow" : "teal",
+        title: "CSV import finished",
+        message: `Imported ${res.imported}, skipped ${res.skipped_duplicates} duplicates`,
+      });
+    },
+    onError: (err) => notifyError("Failed to import CSV", err),
+  });
+}
+
+export function useBacktestMutation() {
+  return useMutation({
+    mutationFn: (payload: BacktestRequest) => api.runBacktest(payload),
+    onError: (err) => notifyError("Backtest failed", err),
   });
 }
 

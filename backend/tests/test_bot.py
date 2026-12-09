@@ -108,7 +108,31 @@ def test_fishing_and_arbitrage_embeds(seeded_db: Session) -> None:
 def test_command_tree_registers_all_commands() -> None:
     client = bot.ForeverBot()
     names = {c.name for c in client.tree.get_commands()}
-    assert names == {"price", "watch", "unwatch", "watchlist", "arbitrage", "fishing", "browse"}
+    assert names == {
+        "price",
+        "watch",
+        "unwatch",
+        "watchlist",
+        "arbitrage",
+        "fishing",
+        "browse",
+        "log",
+        "pnl",
+        "seasonality",
+    }
+
+
+def test_bot_ledger_and_seasonality_helpers(seeded_db: Session) -> None:
+    logged = bot.log_trade_cmd(seeded_db, "Golden Pearl", "buy", 3, 1.5)
+    assert logged is not None
+    assert logged["item_name"] == "Golden Pearl"
+    assert logged["quantity"] == 3
+
+    seas = bot.lookup_seasonality(seeded_db, "Golden Pearl")
+    assert seas is not None
+    assert seas["sample_count"] > 0
+    embed = bot_embeds.seasonality_embed(seas)
+    assert "Golden Pearl" in (embed.title or "")
 
 
 @pytest.mark.asyncio
