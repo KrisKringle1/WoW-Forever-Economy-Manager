@@ -3,10 +3,9 @@ from collections import deque
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.models import Item, PriceSnapshot
 from app.services.analytics import compute_price_stats, format_copper
-
-AH_CUT_RATE = 0.05
 
 
 def run_backtest(
@@ -83,7 +82,7 @@ def run_backtest(
 
                 if exit_reason:
                     gross = open_pos["qty"] * price
-                    net_proceeds = round(gross * (1.0 - AH_CUT_RATE))
+                    net_proceeds = round(gross * (1.0 - settings.ah_cut_rate))
                     cost = open_pos["qty"] * open_pos["entry_price"]
                     pnl = net_proceeds - cost
                     cash += net_proceeds
@@ -121,7 +120,7 @@ def run_backtest(
                             "qty": qty,
                         }
 
-        mtm = round(open_pos["qty"] * price * (1.0 - AH_CUT_RATE)) if open_pos else 0
+        mtm = round(open_pos["qty"] * price * (1.0 - settings.ah_cut_rate)) if open_pos else 0
         equity = cash + mtm
         peak_equity = max(peak_equity, float(equity))
         if peak_equity > 0:

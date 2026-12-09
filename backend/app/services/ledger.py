@@ -7,10 +7,9 @@ from datetime import UTC, datetime
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.models import Item, PriceSnapshot, Trade
 from app.services.analytics import format_copper
-
-AH_CUT_RATE = 0.05
 
 
 def _parse_timestamp(raw: str | None) -> datetime:
@@ -78,7 +77,11 @@ def create_trade(
     resolved_id, resolved_name = _resolve_item(db, item_id=item_id, item_name=item_name)
 
     if ah_cut_copper is None:
-        ah_cut = round(quantity * unit_price_copper * AH_CUT_RATE) if normalized_side == "sell" else 0
+        ah_cut = (
+            round(quantity * unit_price_copper * settings.ah_cut_rate)
+            if normalized_side == "sell"
+            else 0
+        )
     else:
         ah_cut = ah_cut_copper
 
@@ -211,7 +214,7 @@ def compute_ledger_summary(db: Session, *, house_id: int) -> dict:
 
         mark_price = mark_prices.get(iid, 0)
         if open_qty > 0 and mark_price > 0:
-            est_net_value = round(open_qty * mark_price * (1.0 - AH_CUT_RATE))
+            est_net_value = round(open_qty * mark_price * (1.0 - settings.ah_cut_rate))
             unrealized = est_net_value - open_cost_basis
         else:
             est_net_value = 0
