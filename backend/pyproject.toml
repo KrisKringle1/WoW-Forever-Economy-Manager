@@ -8,6 +8,7 @@ dependencies = [
     "uvicorn[standard]>=0.32.0",
     "httpx>=0.28.0",
     "sqlalchemy>=2.0.36",
+    "alembic>=1.14.0",
     "pydantic-settings>=2.6.0",
     "apscheduler>=3.10.4",
     "discord.py>=2.4.0",
@@ -24,6 +25,9 @@ dev = [
 testpaths = ["tests"]
 pythonpath = ["."]
 asyncio_default_fixture_loop_scope = "function"
+
+[tool.setuptools.packages.find]
+include = ["app*"]
 
 [tool.ruff]
 line-length = 100

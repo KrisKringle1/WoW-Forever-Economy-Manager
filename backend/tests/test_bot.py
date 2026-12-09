@@ -107,4 +107,4 @@ def test_fishing_and_arbitrage_embeds(seeded_db: Session) -> None:
 def test_command_tree_registers_all_commands() -> None:
     client = bot.ForeverBot()
     names = {c.name for c in client.tree.get_commands()}
-    assert names == {"price", "watch", "unwatch", "watchlist", "arbitrage", "fishing"}
+    assert names == {"price", "watch", "unwatch", "watchlist", "arbitrage", "fishing", "browse"}

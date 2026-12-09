@@ -323,6 +323,34 @@ def register_commands(tree: app_commands.CommandTree) -> None:
         zones = await run_db(market.list_fishing_zones)
         await interaction.followup.send(embed=bot_embeds.fishing_embed(zones))
 
+    @tree.command(name="browse", description="Browse AH items by category or profession")
+    @app_commands.describe(
+        category="Item category slug (e.g. herb, meat_fish, consumable, trade_goods)",
+        profession="Crafting profession (e.g. alchemy, cooking, engineering)",
+    )
+    async def browse(
+        interaction: discord.Interaction,
+        category: str | None = None,
+        profession: str | None = None,
+    ) -> None:
+        if not category and not profession:
+            await interaction.response.send_message(
+                "Provide at least a `category` or `profession` to browse.", ephemeral=True
+            )
+            return
+        await interaction.response.defer(thinking=True)
+        results = await run_db(
+            market.search_items,
+            "",
+            12,
+            None,
+            category,
+            profession.lower() if profession else None,
+        )
+        await interaction.followup.send(
+            embed=bot_embeds.browse_embed(results, category, profession)
+        )
+
 
 def main() -> None:
     logging.basicConfig(

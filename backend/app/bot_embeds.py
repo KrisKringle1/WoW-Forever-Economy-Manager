@@ -104,7 +104,7 @@ def watchlist_embed(watches: list[dict], subscribed_ids: set[int]) -> discord.Em
 
 
 def arbitrage_embed(recipes: list[dict], profession: str | None) -> discord.Embed:
-    label = profession.title() if profession else "Cooking & Alchemy"
+    label = profession.title() if profession else "All Professions"
     embed = discord.Embed(
         title=f"Craft vs. Raw Arbitrage · {label}",
         description=f"Net of {settings.ah_cut_rate:.0%} AH cut, priced at live min buyouts.",
@@ -115,16 +115,42 @@ def arbitrage_embed(recipes: list[dict], profession: str | None) -> discord.Embe
         embed.add_field(name="No profitable crafts", value="Raw mats currently win. 🐟")
     for r in profitable[:10]:
         sold = r.get("sold_per_day")
+        liq_tier = r.get("liquidity_tier", "low")
         liquidity = f" · {sold:,.0f}/day" if sold is not None else ""
+        savings = r.get("savings_vs_direct") or 0
+        dag_note = f" · DAG saves {r['savings_vs_direct_formatted']}" if savings > 0 else ""
         embed.add_field(
-            name=f"{r['name']} ({r['profession']})",
+            name=f"{r['name']} ({r['profession']} · {liq_tier} liq)",
             value=(
                 f"[+{r['net_profit_formatted']}]({r['umbral_url']}) · ROI {r['roi_pct']:.0f}%\n"
-                f"Mats {r['reagent_cost_formatted']} → Sells {r['net_revenue_formatted']}{liquidity}"
+                f"Mats {r['reagent_cost_formatted']} → Sells {r['net_revenue_formatted']}{liquidity}{dag_note}"
             ),
             inline=False,
         )
     embed.set_footer(text=FOOTER)
+    return embed
+
+
+def browse_embed(
+    results: list[dict], category: str | None, profession: str | None
+) -> discord.Embed:
+    parts = [p for p in (category, profession) if p]
+    label = " · ".join(p.replace("_", " ").title() for p in parts) or "Catalog"
+    embed = discord.Embed(
+        title=f"Market Browser · {label}",
+        color=COLOR_DEAL,
+    )
+    if not results:
+        embed.description = "No items matched those filters."
+        embed.set_footer(text=FOOTER)
+        return embed
+    lines = []
+    for r in results[:12]:
+        price = r.get("min_buyout_formatted") or "no listings"
+        qty = f" ({r['quantity']} listed)" if r.get("quantity") is not None else ""
+        lines.append(f"• [{r['name']}]({r['umbral_url']}) — **{price}**{qty}")
+    embed.description = "\n".join(lines)
+    embed.set_footer(text=f"Use /watch <item> to track · {FOOTER}")
     return embed
 
 
