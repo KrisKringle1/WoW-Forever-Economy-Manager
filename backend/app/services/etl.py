@@ -6,7 +6,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.models import AlertLog, Item, PriceSnapshot, Recipe, WatchlistItem
+from app.models import AlertLog, EtlRun, Item, PriceSnapshot, Recipe, WatchlistItem
 from app.services.analytics import compute_price_stats, should_trigger_sniper
 from app.services.discord import send_discord_sniper_alert
 from app.services.umbral_client import UmbralMarketClient
@@ -30,85 +30,180 @@ DEFAULT_WATCHLIST = [
 
 
 def seed_default_watchlist(db: Session) -> int:
-    """Seed the default watchlist only on a fresh database (so user deletions stick)."""
-    if db.scalar(select(WatchlistItem.item_id).limit(1)) is not None:
+    """Seed the default watchlist once, tracked via an EtlRun initialization marker."""
+    already_seeded = (
+        db.scalar(
+            select(EtlRun.id)
+            .where(EtlRun.run_type == "watchlist_seed", EtlRun.status == "success")
+            .limit(1)
+        )
+        is not None
+    )
+    if already_seeded:
         return 0
+
+    now = datetime.now(UTC).replace(tzinfo=None)
+    if db.scalar(select(WatchlistItem.item_id).limit(1)) is not None:
+        db.add(
+            EtlRun(
+                run_type="watchlist_seed",
+                status="success",
+                started_at=now,
+                finished_at=now,
+                items_synced=0,
+            )
+        )
+        db.commit()
+        return 0
+
     for entry in DEFAULT_WATCHLIST:
         db.add(WatchlistItem(**entry))
+    db.add(
+        EtlRun(
+            run_type="watchlist_seed",
+            status="success",
+            started_at=now,
+            finished_at=now,
+            items_synced=len(DEFAULT_WATCHLIST),
+        )
+    )
     db.commit()
     return len(DEFAULT_WATCHLIST)
 
 
-async def sync_recipes(db: Session, client: UmbralMarketClient) -> int:
-    count = 0
-    for profession in ("cooking", "alchemy"):
-        data = await client.get_recipes(profession=profession)
-        for rec in data.get("recipes", []):
-            if not rec.get("product") or not rec.get("reagents"):
-                continue
-            existing = db.get(Recipe, rec["recipe"]) if rec.get("recipe") else None
-            if not rec.get("recipe"):
-                continue
-            if existing is None:
-                db.add(
-                    Recipe(
-                        recipe_id=rec["recipe"],
-                        spell_id=rec.get("spell") or 0,
-                        name=rec["name"],
-                        profession=rec["profession"],
-                        product_item_id=rec["product"],
-                        product_qty=rec.get("qty") or 1,
-                        reagents=rec["reagents"],
-                        skill_req=rec.get("skill"),
-                    )
-                )
-                count += 1
-            else:
-                existing.name = rec["name"]
-                existing.product_item_id = rec["product"]
-                existing.product_qty = rec.get("qty") or 1
-                existing.reagents = rec["reagents"]
+SYNCED_PROFESSIONS = (
+    "cooking",
+    "alchemy",
+    "blacksmithing",
+    "enchanting",
+    "engineering",
+    "leatherworking",
+    "tailoring",
+    "first_aid",
+)
+
+
+def _start_etl_run(db: Session, run_type: str) -> EtlRun:
+    run = EtlRun(run_type=run_type, status="running", started_at=datetime.now(UTC).replace(tzinfo=None))
+    db.add(run)
     db.commit()
-    return count
+    db.refresh(run)
+    return run
+
+
+def _finish_etl_run(
+    db: Session,
+    run: EtlRun,
+    *,
+    status: str,
+    items_synced: int = 0,
+    snapshots_written: int = 0,
+    alerts_sent: int = 0,
+    error_message: str | None = None,
+) -> None:
+    run.status = status
+    run.finished_at = datetime.now(UTC).replace(tzinfo=None)
+    run.items_synced = items_synced
+    run.snapshots_written = snapshots_written
+    run.alerts_sent = alerts_sent
+    run.error_message = error_message[:500] if error_message else None
+    db.commit()
+
+
+async def sync_recipes(db: Session, client: UmbralMarketClient) -> int:
+    run = _start_etl_run(db, "recipes")
+    count = 0
+    try:
+        for profession in SYNCED_PROFESSIONS:
+            try:
+                data = await client.get_recipes(profession=profession)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Skipping recipe sync for %s: %s", profession, exc)
+                continue
+            for rec in data.get("recipes", []):
+                if not rec.get("product") or not rec.get("reagents"):
+                    continue
+                if not rec.get("recipe"):
+                    continue
+                existing = db.get(Recipe, rec["recipe"])
+                if existing is None:
+                    db.add(
+                        Recipe(
+                            recipe_id=rec["recipe"],
+                            spell_id=rec.get("spell") or 0,
+                            name=rec["name"],
+                            profession=rec.get("profession") or profession,
+                            product_item_id=rec["product"],
+                            product_qty=rec.get("qty") or 1,
+                            reagents=rec["reagents"],
+                            skill_req=rec.get("skill"),
+                        )
+                    )
+                    count += 1
+                else:
+                    existing.name = rec["name"]
+                    existing.profession = rec.get("profession") or profession
+                    existing.product_item_id = rec["product"]
+                    existing.product_qty = rec.get("qty") or 1
+                    existing.reagents = rec["reagents"]
+        db.commit()
+        _finish_etl_run(db, run, status="success", items_synced=count)
+        return count
+    except Exception as exc:
+        db.rollback()
+        _finish_etl_run(db, run, status="error", error_message=str(exc))
+        raise
 
 
 async def seed_house_history(db: Session, client: UmbralMarketClient) -> int:
     """Bootstrap up to 90 days of daily history from /api/forever/v1/history."""
-    data = await client.get_house_history(region=settings.region, house_id=settings.house_id)
-    days: list[int] = data.get("days", [])
-    items_map: dict[str, list[list[int] | None]] = data.get("items", {})
+    run = _start_etl_run(db, "history_seed")
+    try:
+        data = await client.get_house_history(region=settings.region, house_id=settings.house_id)
+        days: list[int] = data.get("days", [])
+        items_map: dict[str, list[list[int] | None]] = data.get("items", {})
 
-    # Only seed last 35 days for fast startup & 7d/30d rolling windows
-    cutoff_idx = max(0, len(days) - 35)
-    days_slice = days[cutoff_idx:]
+        # Only seed last 35 days for fast startup & 7d/30d rolling windows
+        cutoff_idx = max(0, len(days) - 35)
+        days_slice = days[cutoff_idx:]
 
-    batch: list[dict] = []
-    for item_id_str, series in items_map.items():
-        item_id = int(item_id_str)
-        series_slice = series[cutoff_idx:]
-        for ts, point in zip(days_slice, series_slice):
-            if point is None:
-                continue
-            minp, mkt, med, qty = point
-            batch.append(
-                {
-                    "house_id": settings.house_id,
-                    "item_id": item_id,
-                    "ts": ts,
-                    "granularity": "1d",
-                    "min_buyout": minp,
-                    "market_value": mkt,
-                    "median_price": med,
-                    "quantity": qty,
-                    "num_auctions": 0,
-                }
-            )
-        if len(batch) >= 5000:
+        batch: list[dict] = []
+        total_snapshots = 0
+        for item_id_str, series in items_map.items():
+            item_id = int(item_id_str)
+            series_slice = series[cutoff_idx:]
+            for ts, point in zip(days_slice, series_slice):
+                if point is None:
+                    continue
+                minp, mkt, med, qty = point
+                batch.append(
+                    {
+                        "house_id": settings.house_id,
+                        "item_id": item_id,
+                        "ts": ts,
+                        "granularity": "1d",
+                        "min_buyout": minp,
+                        "market_value": mkt,
+                        "median_price": med,
+                        "quantity": qty,
+                        "num_auctions": 0,
+                    }
+                )
+            if len(batch) >= 5000:
+                _upsert_snapshots(db, batch)
+                total_snapshots += len(batch)
+                batch.clear()
+        if batch:
             _upsert_snapshots(db, batch)
-            batch.clear()
-    if batch:
-        _upsert_snapshots(db, batch)
-    return len(days_slice)
+            total_snapshots += len(batch)
+        _finish_etl_run(
+            db, run, status="success", items_synced=len(items_map), snapshots_written=total_snapshots
+        )
+        return len(days_slice)
+    except Exception as exc:
+        db.rollback()
+        _finish_etl_run(db, run, status="error", error_message=str(exc))
+        raise
 
 
 def _upsert_snapshots(db: Session, rows: list[dict]) -> None:
@@ -138,6 +233,16 @@ def _upsert_snapshots(db: Session, rows: list[dict]) -> None:
 
 async def run_hourly_scan(db: Session, client: UmbralMarketClient) -> dict:
     """Fetch latest hourly AH scan, persist snapshots, and evaluate sniper alerts."""
+    run = _start_etl_run(db, "hourly_scan")
+    try:
+        return await _run_hourly_scan_inner(db, client, run)
+    except Exception as exc:
+        db.rollback()
+        _finish_etl_run(db, run, status="error", error_message=str(exc))
+        raise
+
+
+async def _run_hourly_scan_inner(db: Session, client: UmbralMarketClient, run: EtlRun) -> dict:
     data = await client.get_items(
         region=settings.region,
         realm_set=settings.realm_set,
@@ -192,7 +297,14 @@ async def run_hourly_scan(db: Session, client: UmbralMarketClient) -> dict:
             stmt = sqlite_insert(Item).values(chunk)
             stmt = stmt.on_conflict_do_update(
                 index_elements=["item_id"],
-                set_={"name": stmt.excluded.name, "icon": stmt.excluded.icon},
+                set_={
+                    "name": stmt.excluded.name,
+                    "icon": stmt.excluded.icon,
+                    "quality": stmt.excluded.quality,
+                    "item_class": stmt.excluded.item_class,
+                    "item_subclass": stmt.excluded.item_subclass,
+                    "item_level": stmt.excluded.item_level,
+                },
             )
             db.execute(stmt)
         db.commit()
@@ -272,6 +384,14 @@ async def run_hourly_scan(db: Session, client: UmbralMarketClient) -> dict:
         alerts_triggered += 1
 
     db.commit()
+    _finish_etl_run(
+        db,
+        run,
+        status="success",
+        items_synced=len(item_batch),
+        snapshots_written=len(snap_batch),
+        alerts_sent=alerts_triggered,
+    )
     return {
         "house_id": house_id,
         "scan_ts": scan_ts,

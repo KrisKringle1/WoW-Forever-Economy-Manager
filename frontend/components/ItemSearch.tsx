@@ -5,10 +5,12 @@ import {
   Badge,
   Box,
   Button,
+  Divider,
   Group,
   Loader,
   Paper,
   ScrollArea,
+  Select,
   Stack,
   Text,
   TextInput,
@@ -19,7 +21,7 @@ import { IconCheck, IconPlus, IconSearch } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
 
 import { iconUrl, type SearchResult } from "@/lib/api";
-import { useItemSearch } from "@/lib/queries";
+import { useItemFacets, useItemSearch } from "@/lib/queries";
 
 interface Props {
   watchedIds: Set<number>;
@@ -29,21 +31,30 @@ interface Props {
 
 export default function ItemSearch({ watchedIds, onSelect, onWatch }: Props) {
   const [query, setQuery] = useState("");
+  const [category, setCategory] = useState<string | null>(null);
+  const [profession, setProfession] = useState<string | null>(null);
   const [debounced] = useDebouncedValue(query, 200);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const [pendingId, setPendingId] = useState<number | null>(null);
 
   const containerRef = useClickOutside(() => setOpen(false));
-  const { data, isFetching } = useItemSearch(debounced, 8);
-  const results = debounced.trim() ? (data?.results ?? []) : [];
+  const facetsQuery = useItemFacets();
+  const hasFilter = Boolean(debounced.trim() || category || profession);
+  const { data, isFetching } = useItemSearch({
+    q: debounced,
+    category,
+    profession,
+    limit: 12,
+  });
+  const results = hasFilter ? (data?.results ?? []) : [];
 
   useEffect(() => {
     setActive(0);
-    if (debounced.trim()) {
+    if (hasFilter) {
       setOpen(true);
     }
-  }, [debounced]);
+  }, [debounced, category, profession, hasFilter]);
 
   function choose(item: SearchResult) {
     onSelect(item);
@@ -70,26 +81,27 @@ export default function ItemSearch({ watchedIds, onSelect, onWatch }: Props) {
       setActive((i) => (i - 1 + results.length) % results.length);
     } else if (e.key === "Enter") {
       e.preventDefault();
-      choose(results[active]);
+      const target = results[active] ?? results[0];
+      if (target) choose(target);
     } else if (e.key === "Escape") {
       setOpen(false);
     }
   }
 
   return (
-    <Box ref={containerRef} pos="relative" w={{ base: "100%", sm: 380 }}>
+    <Box ref={containerRef} pos="relative" w={{ base: "100%", sm: 420 }}>
       <TextInput
         value={query}
         onChange={(e) => setQuery(e.currentTarget.value)}
-        onFocus={() => results.length && setOpen(true)}
+        onFocus={() => setOpen(true)}
         onKeyDown={onKeyDown}
-        placeholder="Search any item by name or ID…"
+        placeholder="Search items, or filter by category / profession…"
         aria-label="Search items"
         leftSection={<IconSearch size={16} />}
         rightSection={isFetching ? <Loader size="xs" /> : null}
       />
 
-      {open && query.trim() && (
+      {open && (
         <Paper
           withBorder
           shadow="xl"
@@ -102,10 +114,43 @@ export default function ItemSearch({ watchedIds, onSelect, onWatch }: Props) {
           style={{ zIndex: 30 }}
           bg="dark.7"
         >
+          <Group gap="xs" p="xs" wrap="nowrap">
+            <Select
+              size="xs"
+              clearable
+              placeholder="Category"
+              value={category}
+              onChange={setCategory}
+              data={(facetsQuery.data?.categories ?? []).map((c) => ({
+                value: c.slug,
+                label: c.label,
+              }))}
+              comboboxProps={{ withinPortal: false }}
+              style={{ flex: 1 }}
+            />
+            <Select
+              size="xs"
+              clearable
+              placeholder="Profession"
+              value={profession}
+              onChange={setProfession}
+              data={(facetsQuery.data?.professions ?? []).map((p) => ({
+                value: p,
+                label: p.replace("_", " ").replace(/\b\w/g, (m) => m.toUpperCase()),
+              }))}
+              comboboxProps={{ withinPortal: false }}
+              style={{ flex: 1 }}
+            />
+          </Group>
+          <Divider color="dark.5" />
           <ScrollArea.Autosize mah={360}>
-            {results.length === 0 && !isFetching ? (
+            {!hasFilter ? (
+              <Text size="xs" c="dimmed" p="sm">
+                Type an item name/ID or pick a category or profession to browse.
+              </Text>
+            ) : results.length === 0 && !isFetching ? (
               <Text size="sm" c="dimmed" p="md">
-                No items match “{query}”.
+                No items match your filters.
               </Text>
             ) : (
               <Stack gap={0}>
@@ -113,16 +158,22 @@ export default function ItemSearch({ watchedIds, onSelect, onWatch }: Props) {
                   const watched = watchedIds.has(r.item_id) || r.is_watched;
                   const icon = iconUrl(r.icon);
                   return (
-                    <UnstyledButton
+                    <Group
                       key={r.item_id}
+                      role="option"
+                      aria-selected={idx === active}
                       onMouseEnter={() => setActive(idx)}
-                      onClick={() => choose(r)}
+                      justify="space-between"
+                      wrap="nowrap"
+                      gap="sm"
                       px="sm"
                       py="xs"
                       bg={idx === active ? "dark.5" : "transparent"}
-                      style={{ display: "block", width: "100%" }}
                     >
-                      <Group justify="space-between" wrap="nowrap" gap="sm">
+                      <UnstyledButton
+                        onClick={() => choose(r)}
+                        style={{ display: "flex", alignItems: "center", flex: 1, minWidth: 0 }}
+                      >
                         <Group wrap="nowrap" gap="sm" miw={0} flex={1}>
                           <Avatar src={icon} size="sm" radius="sm" alt={r.name}>
                             {r.name.slice(0, 1)}
@@ -132,37 +183,37 @@ export default function ItemSearch({ watchedIds, onSelect, onWatch }: Props) {
                               {r.name}
                             </Text>
                             <Text size="xs" c="dimmed" truncate>
-                              #{r.item_id} · {r.min_buyout_formatted ?? "no listings"}
+                              #{r.item_id}
+                              {r.category_label ? ` · ${r.category_label}` : ""}
+                              {" · "}
+                              {r.min_buyout_formatted ?? "no listings"}
                               {r.quantity !== null && ` · ${r.quantity} listed`}
                             </Text>
                           </Box>
                         </Group>
-                        {watched ? (
-                          <Badge
-                            color="teal"
-                            variant="light"
-                            size="sm"
-                            leftSection={<IconCheck size={12} />}
-                          >
-                            Watching
-                          </Badge>
-                        ) : (
-                          <Button
-                            size="compact-xs"
-                            variant="light"
-                            color="teal"
-                            loading={pendingId === r.item_id}
-                            leftSection={<IconPlus size={12} />}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void watch(r);
-                            }}
-                          >
-                            Watch
-                          </Button>
-                        )}
-                      </Group>
-                    </UnstyledButton>
+                      </UnstyledButton>
+                      {watched ? (
+                        <Badge
+                          color="teal"
+                          variant="light"
+                          size="sm"
+                          leftSection={<IconCheck size={12} />}
+                        >
+                          Watching
+                        </Badge>
+                      ) : (
+                        <Button
+                          size="compact-xs"
+                          variant="light"
+                          color="teal"
+                          loading={pendingId === r.item_id}
+                          leftSection={<IconPlus size={12} />}
+                          onClick={() => void watch(r)}
+                        >
+                          Watch
+                        </Button>
+                      )}
+                    </Group>
                   );
                 })}
               </Stack>

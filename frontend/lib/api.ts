@@ -20,6 +20,8 @@ export interface MarketSummary {
   sample_count: number;
   quantity: number | null;
   sold_per_day: number | null;
+  liquidity_score?: number;
+  liquidity_tier?: "high" | "medium" | "low";
 }
 
 export interface SniperItem extends MarketSummary {
@@ -55,11 +57,30 @@ export interface SearchResult {
   name: string;
   icon: string;
   quality: number;
+  category_label?: string;
+  professions?: string[];
   umbral_url: string;
   min_buyout: number | null;
   min_buyout_formatted: string | null;
   quantity: number | null;
+  liquidity_score?: number;
+  liquidity_tier?: "high" | "medium" | "low";
   is_watched: boolean;
+}
+
+export interface CraftStep {
+  item_id: number;
+  item_name: string;
+  qty: number;
+  action: "buy" | "craft";
+  unit_cost: number;
+  unit_cost_formatted: string;
+  total_cost: number;
+  total_cost_formatted: string;
+  recipe_id: number | null;
+  recipe_name: string | null;
+  profession: string | null;
+  children: CraftStep[];
 }
 
 export interface ArbitrageRecipe {
@@ -70,11 +91,40 @@ export interface ArbitrageRecipe {
   umbral_url: string;
   product_qty: number;
   reagent_cost_formatted: string;
+  direct_reagent_cost_formatted?: string;
+  savings_vs_direct?: number;
+  savings_vs_direct_formatted?: string;
   net_revenue_formatted: string;
   net_profit: number;
   net_profit_formatted: string;
   roi_pct: number;
   sold_per_day: number | null;
+  liquidity_score?: number;
+  liquidity_tier?: "high" | "medium" | "low";
+  craft_steps?: CraftStep[];
+}
+
+export interface HealthStatus {
+  status: string;
+  region: string;
+  realm_set: string;
+  faction: string;
+  house_id: number;
+  catalog?: { items: number; recipes: number; snapshots: number };
+  last_sync?: {
+    status: string;
+    started_at: string;
+    finished_at: string | null;
+    items_synced: number;
+    snapshots_written: number;
+    alerts_sent: number;
+    error_message: string | null;
+  } | null;
+}
+
+export interface ItemFacets {
+  categories: { slug: string; label: string }[];
+  professions: string[];
 }
 
 export interface FishingZone {
@@ -151,20 +201,45 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 // --- Endpoints ----------------------------------------------------------------
 
+export interface SearchParams {
+  q?: string;
+  category?: string | null;
+  profession?: string | null;
+  professionRole?: "all" | "output" | "reagent";
+  limit?: number;
+}
+
 export const api = {
-  sniperOpportunities: () => request<{ items: SniperItem[] }>("/api/sniper/opportunities"),
-  arbitrage: (profession?: "cooking" | "alchemy") =>
-    request<{ recipes: ArbitrageRecipe[] }>(
-      `/api/arbitrage/cook-vs-raw${profession ? `?profession=${profession}` : ""}`,
+  health: () => request<HealthStatus>("/health"),
+  itemFacets: () => request<ItemFacets>("/api/items/facets"),
+  sniperOpportunities: (minLiquidity?: number) =>
+    request<{ items: SniperItem[] }>(
+      `/api/sniper/opportunities${minLiquidity !== undefined ? `?min_liquidity=${minLiquidity}` : ""}`,
     ),
+  arbitrage: (opts?: { profession?: string; minLiquidity?: number; sortBy?: string }) => {
+    const params = new URLSearchParams();
+    if (opts?.profession) params.set("profession", opts.profession);
+    if (opts?.minLiquidity !== undefined) params.set("min_liquidity", String(opts.minLiquidity));
+    if (opts?.sortBy) params.set("sort_by", opts.sortBy);
+    const qs = params.toString();
+    return request<{ recipes: ArbitrageRecipe[] }>(
+      `/api/arbitrage/cook-vs-raw${qs ? `?${qs}` : ""}`,
+    );
+  },
   fishingZones: () => request<{ zones: FishingZone[] }>("/api/fishing/zones"),
   sync: () => request<Record<string, unknown>>("/api/etl/sync", { method: "POST" }),
 
-  searchItems: (q: string, limit = 8, signal?: AbortSignal) =>
-    request<{ results: SearchResult[] }>(
-      `/api/items/search?q=${encodeURIComponent(q)}&limit=${limit}`,
-      { signal },
-    ),
+  searchItems: (params: SearchParams, signal?: AbortSignal) => {
+    const sp = new URLSearchParams();
+    if (params.q?.trim()) sp.set("q", params.q.trim());
+    if (params.category) sp.set("category", params.category);
+    if (params.profession) sp.set("profession", params.profession);
+    if (params.professionRole && params.professionRole !== "all") {
+      sp.set("profession_role", params.professionRole);
+    }
+    sp.set("limit", String(params.limit ?? 12));
+    return request<{ results: SearchResult[] }>(`/api/items/search?${sp.toString()}`, { signal });
+  },
   item: (itemId: number) => request<MarketSummary>(`/api/items/${itemId}`),
   history: (itemId: number, days: number) =>
     request<{ name: string; points: HistoryPoint[] }>(`/api/items/${itemId}/history?days=${days}`),

@@ -48,11 +48,12 @@ Tracking the evolution of `WoW-Forever-Economy-Manager` into a **real-time marke
 
 ## Phase 2 — Market Depth, Crafting DAG & Production Polish
 
-- [ ] **Liquidity & Confidence Scoring**: Combine `sold_per_day`, `quantity`, and `std_dev` so illiquid items don't pollute top rankings.
-- [ ] **Multi-Step Crafting Arbitrage (DAG Resolver)**: Extend `compute_craft_arbitrage` to compare buying intermediate reagents vs. crafting them from raw materials.
+- [x] **Liquidity & Confidence Scoring**: Combine `sold_per_day`, `quantity`, and `std_dev` so illiquid items don't pollute top rankings.
+- [x] **Multi-Step Crafting Arbitrage (DAG Resolver)**: Extend `compute_craft_arbitrage` to compare buying intermediate reagents vs. crafting them from raw materials.
+- [x] **Category & Profession Search / Browser**: Browse and filter the catalog by WoW item category (`item_class`/`item_subclass`) and crafting profession (`Recipe.profession` + reagents) in the API, UI, and Discord `/browse`.
 - [ ] **Seasonality & Raid-Night Heatmaps**: Aggregate `PriceSnapshot` by day-of-week and hour-of-day.
-- [ ] **Engineering Polish**:
-  - Alembic database migrations
+- [x] **Engineering Polish**:
+  - Alembic database migrations (`alembic/` + `EtlRun` audit table)
   - ETL telemetry (`/health` + UI sync status badge)
   - Expanded CI coverage (Docker image build verification, lint/test gates)
 

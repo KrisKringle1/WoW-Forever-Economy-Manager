@@ -97,3 +97,19 @@ class Recipe(Base):
     product_qty: Mapped[int] = mapped_column(Integer, default=1)
     reagents: Mapped[list] = mapped_column(JSON, default=list)  # [[item_id, qty], ...]
     skill_req: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class EtlRun(Base):
+    """Audit record for ETL sync runs (hourly scan, history seed, recipes)."""
+
+    __tablename__ = "etl_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_type: Mapped[str] = mapped_column(String(32), index=True)
+    status: Mapped[str] = mapped_column(String(16), index=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    items_synced: Mapped[int] = mapped_column(Integer, default=0)
+    snapshots_written: Mapped[int] = mapped_column(Integer, default=0)
+    alerts_sent: Mapped[int] = mapped_column(Integer, default=0)
+    error_message: Mapped[str | None] = mapped_column(String(500), nullable=True)

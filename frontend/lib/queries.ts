@@ -3,17 +3,28 @@
 import { notifications } from "@mantine/notifications";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { api, type WatchlistCreate, type WatchlistUpdate } from "@/lib/api";
+import { api, type SearchParams, type WatchlistCreate, type WatchlistUpdate } from "@/lib/api";
 
 export const queryKeys = {
+  health: ["health"] as const,
+  facets: ["items", "facets"] as const,
   watchlist: ["watchlist"] as const,
-  sniper: ["sniper", "opportunities"] as const,
-  arbitrage: (profession?: "cooking" | "alchemy") =>
-    ["arbitrage", profession ?? "all"] as const,
+  sniper: (minLiquidity?: number) => ["sniper", "opportunities", minLiquidity ?? "all"] as const,
+  arbitrage: (profession?: string, minLiquidity?: number, sortBy?: string) =>
+    ["arbitrage", profession ?? "all", minLiquidity ?? "all", sortBy ?? "profit"] as const,
   fishing: ["fishing", "zones"] as const,
   item: (itemId: number | null) => ["item", itemId] as const,
   history: (itemId: number | null, days: number) => ["history", itemId, days] as const,
-  search: (q: string, limit: number) => ["items", "search", q, limit] as const,
+  search: (params: SearchParams) =>
+    [
+      "items",
+      "search",
+      params.q ?? "",
+      params.category ?? "",
+      params.profession ?? "",
+      params.professionRole ?? "all",
+      params.limit ?? 12,
+    ] as const,
 };
 
 function notifyError(title: string, err: unknown) {
@@ -24,6 +35,23 @@ function notifyError(title: string, err: unknown) {
   });
 }
 
+export function useHealth() {
+  return useQuery({
+    queryKey: queryKeys.health,
+    queryFn: () => api.health(),
+    staleTime: 60_000,
+    refetchInterval: 60_000,
+  });
+}
+
+export function useItemFacets() {
+  return useQuery({
+    queryKey: queryKeys.facets,
+    queryFn: () => api.itemFacets(),
+    staleTime: 300_000,
+  });
+}
+
 export function useWatchlist() {
   return useQuery({
     queryKey: queryKeys.watchlist,
@@ -31,17 +59,17 @@ export function useWatchlist() {
   });
 }
 
-export function useSniperOpportunities() {
+export function useSniperOpportunities(minLiquidity?: number) {
   return useQuery({
-    queryKey: queryKeys.sniper,
-    queryFn: () => api.sniperOpportunities(),
+    queryKey: queryKeys.sniper(minLiquidity),
+    queryFn: () => api.sniperOpportunities(minLiquidity),
   });
 }
 
-export function useArbitrage(profession?: "cooking" | "alchemy") {
+export function useArbitrage(profession?: string, minLiquidity?: number, sortBy?: string) {
   return useQuery({
-    queryKey: queryKeys.arbitrage(profession),
-    queryFn: () => api.arbitrage(profession),
+    queryKey: queryKeys.arbitrage(profession, minLiquidity, sortBy),
+    queryFn: () => api.arbitrage({ profession, minLiquidity, sortBy }),
     placeholderData: keepPreviousData,
   });
 }
@@ -70,12 +98,12 @@ export function useItemHistory(itemId: number | null, days: number) {
   });
 }
 
-export function useItemSearch(query: string, limit = 8) {
-  const q = query.trim();
+export function useItemSearch(params: SearchParams) {
+  const hasFilter = Boolean(params.q?.trim() || params.category || params.profession);
   return useQuery({
-    queryKey: queryKeys.search(q, limit),
-    queryFn: ({ signal }) => api.searchItems(q, limit, signal),
-    enabled: q.length > 0,
+    queryKey: queryKeys.search(params),
+    queryFn: ({ signal }) => api.searchItems(params, signal),
+    enabled: hasFilter,
     staleTime: 30_000,
     placeholderData: keepPreviousData,
   });
@@ -87,7 +115,7 @@ export function useAddWatchMutation() {
     mutationFn: (payload: WatchlistCreate) => api.addWatch(payload),
     onSuccess: (entry) => {
       void qc.invalidateQueries({ queryKey: queryKeys.watchlist });
-      void qc.invalidateQueries({ queryKey: queryKeys.sniper });
+      void qc.invalidateQueries({ queryKey: ["sniper"] });
       void qc.invalidateQueries({ queryKey: ["items", "search"] });
       notifications.show({
         color: "teal",
@@ -106,7 +134,7 @@ export function useUpdateWatchMutation() {
       api.updateWatch(itemId, patch),
     onSuccess: (entry) => {
       void qc.invalidateQueries({ queryKey: queryKeys.watchlist });
-      void qc.invalidateQueries({ queryKey: queryKeys.sniper });
+      void qc.invalidateQueries({ queryKey: ["sniper"] });
       notifications.show({
         color: "teal",
         title: "Watchlist saved",
@@ -123,7 +151,7 @@ export function useDeleteWatchMutation() {
     mutationFn: (itemId: number) => api.deleteWatch(itemId),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: queryKeys.watchlist });
-      void qc.invalidateQueries({ queryKey: queryKeys.sniper });
+      void qc.invalidateQueries({ queryKey: ["sniper"] });
       void qc.invalidateQueries({ queryKey: ["items", "search"] });
       notifications.show({
         color: "gray",

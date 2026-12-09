@@ -1,6 +1,7 @@
 import math
 import statistics
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Literal
 
 
 def format_copper(copper: float) -> str:
@@ -82,6 +83,44 @@ def should_trigger_sniper(
 
 
 @dataclass(frozen=True)
+class LiquidityScore:
+    score: float
+    tier: Literal["high", "medium", "low"]
+
+
+def compute_liquidity_score(
+    sold_per_day: float | None,
+    quantity: int | None,
+    std_dev: float = 0.0,
+    mean_price: float = 0.0,
+) -> LiquidityScore:
+    """
+    Score item liquidity & price confidence on a 0-100 scale.
+    Combines daily sales velocity (0-50), AH depth (0-30), and price stability (0-20).
+    """
+    sold = max(0.0, float(sold_per_day or 0.0))
+    qty = max(0, int(quantity or 0))
+
+    volume_pts = min(50.0, (math.log1p(sold) / math.log1p(20.0)) * 50.0)
+    depth_pts = min(30.0, (math.log1p(qty) / math.log1p(50.0)) * 30.0)
+
+    if mean_price > 0 and std_dev >= 0:
+        cv = std_dev / mean_price
+        stability_pts = max(0.0, 20.0 * (1.0 - min(cv, 1.0)))
+    else:
+        stability_pts = 10.0
+
+    score = round(min(100.0, max(0.0, volume_pts + depth_pts + stability_pts)), 1)
+    if score >= 65.0:
+        tier: Literal["high", "medium", "low"] = "high"
+    elif score >= 35.0:
+        tier = "medium"
+    else:
+        tier = "low"
+    return LiquidityScore(score=score, tier=tier)
+
+
+@dataclass(frozen=True)
 class ArbitrageResult:
     recipe_id: int
     recipe_name: str
@@ -136,6 +175,205 @@ def compute_craft_arbitrage(
         net_revenue_copper=net_revenue,
         net_profit_copper=net_profit,
         roi_pct=round(roi_pct, 2),
+    )
+
+
+@dataclass(frozen=True)
+class CraftRecipeSpec:
+    recipe_id: int
+    recipe_name: str
+    profession: str
+    product_item_id: int
+    product_qty: int
+    reagents: list[list[int]]
+
+
+@dataclass
+class CraftStep:
+    item_id: int
+    item_name: str
+    qty: int
+    action: Literal["buy", "craft"]
+    unit_cost_copper: int
+    total_cost_copper: int
+    recipe_id: int | None = None
+    recipe_name: str | None = None
+    profession: str | None = None
+    children: list["CraftStep"] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return {
+            "item_id": self.item_id,
+            "item_name": self.item_name,
+            "qty": self.qty,
+            "action": self.action,
+            "unit_cost": self.unit_cost_copper,
+            "unit_cost_formatted": format_copper(self.unit_cost_copper),
+            "total_cost": self.total_cost_copper,
+            "total_cost_formatted": format_copper(self.total_cost_copper),
+            "recipe_id": self.recipe_id,
+            "recipe_name": self.recipe_name,
+            "profession": self.profession,
+            "children": [c.to_dict() for c in self.children],
+        }
+
+
+@dataclass(frozen=True)
+class DagArbitrageResult:
+    recipe_id: int
+    recipe_name: str
+    profession: str
+    product_item_id: int
+    product_qty: int
+    direct_reagent_cost_copper: int
+    optimal_reagent_cost_copper: int
+    savings_vs_direct_copper: int
+    gross_revenue_copper: int
+    net_revenue_copper: int
+    net_profit_copper: int
+    roi_pct: float
+    steps: list[CraftStep]
+
+
+def _resolve_reagent_node(
+    item_id: int,
+    qty: int,
+    recipes_by_product: dict[int, list[CraftRecipeSpec]],
+    price_lookup: dict[int, int],
+    item_names: dict[int, str],
+    visited: frozenset[int],
+    depth: int,
+    max_depth: int,
+) -> CraftStep | None:
+    buy_unit = price_lookup.get(item_id)
+    buy_total = buy_unit * qty if buy_unit and buy_unit > 0 else None
+    name = item_names.get(item_id, f"Item {item_id}")
+
+    best_craft: CraftStep | None = None
+    if depth < max_depth and item_id not in visited:
+        next_visited = visited | {item_id}
+        for sub in recipes_by_product.get(item_id, []):
+            if not sub.reagents or sub.product_qty <= 0:
+                continue
+            batches = math.ceil(qty / sub.product_qty)
+            sub_children: list[CraftStep] = []
+            sub_batch_cost = 0
+            possible = True
+            for sub_r_id, sub_r_qty in sub.reagents:
+                child = _resolve_reagent_node(
+                    sub_r_id,
+                    sub_r_qty * batches,
+                    recipes_by_product,
+                    price_lookup,
+                    item_names,
+                    next_visited,
+                    depth + 1,
+                    max_depth,
+                )
+                if child is None:
+                    possible = False
+                    break
+                sub_children.append(child)
+                sub_batch_cost += child.total_cost_copper
+            if not possible:
+                continue
+            unit_cost = round(sub_batch_cost / qty)
+            if best_craft is None or sub_batch_cost < best_craft.total_cost_copper:
+                best_craft = CraftStep(
+                    item_id=item_id,
+                    item_name=name,
+                    qty=qty,
+                    action="craft",
+                    unit_cost_copper=unit_cost,
+                    total_cost_copper=sub_batch_cost,
+                    recipe_id=sub.recipe_id,
+                    recipe_name=sub.recipe_name,
+                    profession=sub.profession,
+                    children=sub_children,
+                )
+
+    if best_craft is not None and (buy_total is None or best_craft.total_cost_copper < buy_total):
+        return best_craft
+    if buy_total is not None and buy_unit is not None:
+        return CraftStep(
+            item_id=item_id,
+            item_name=name,
+            qty=qty,
+            action="buy",
+            unit_cost_copper=buy_unit,
+            total_cost_copper=buy_total,
+        )
+    return None
+
+
+def resolve_craft_dag(
+    recipe: CraftRecipeSpec,
+    recipes_by_product: dict[int, list[CraftRecipeSpec]],
+    price_lookup: dict[int, int],
+    item_names: dict[int, str] | None = None,
+    ah_cut_rate: float = 0.05,
+    max_depth: int = 4,
+) -> DagArbitrageResult | None:
+    """
+    Resolve multi-step crafting arbitrage (make vs. buy intermediate reagents).
+    Returns None if the product has no live price or any reagent path is unpriced.
+    """
+    product_price = price_lookup.get(recipe.product_item_id)
+    if not product_price or product_price <= 0 or not recipe.reagents:
+        return None
+
+    names = item_names or {}
+    visited = frozenset({recipe.product_item_id})
+
+    steps: list[CraftStep] = []
+    direct_cost = 0
+    direct_complete = True
+    optimal_cost = 0
+
+    for reagent_id, qty in recipe.reagents:
+        unit_price = price_lookup.get(reagent_id)
+        if unit_price and unit_price > 0:
+            direct_cost += unit_price * qty
+        else:
+            direct_complete = False
+
+        step = _resolve_reagent_node(
+            reagent_id,
+            qty,
+            recipes_by_product,
+            price_lookup,
+            names,
+            visited,
+            depth=1,
+            max_depth=max_depth,
+        )
+        if step is None:
+            return None
+        steps.append(step)
+        optimal_cost += step.total_cost_copper
+
+    if not direct_complete:
+        direct_cost = optimal_cost
+
+    gross_revenue = product_price * recipe.product_qty
+    net_revenue = math.floor(gross_revenue * (1.0 - ah_cut_rate))
+    net_profit = net_revenue - optimal_cost
+    roi_pct = (net_profit / optimal_cost) * 100.0 if optimal_cost > 0 else 0.0
+
+    return DagArbitrageResult(
+        recipe_id=recipe.recipe_id,
+        recipe_name=recipe.recipe_name,
+        profession=recipe.profession,
+        product_item_id=recipe.product_item_id,
+        product_qty=recipe.product_qty,
+        direct_reagent_cost_copper=direct_cost,
+        optimal_reagent_cost_copper=optimal_cost,
+        savings_vs_direct_copper=direct_cost - optimal_cost,
+        gross_revenue_copper=gross_revenue,
+        net_revenue_copper=net_revenue,
+        net_profit_copper=net_profit,
+        roi_pct=round(roi_pct, 2),
+        steps=steps,
     )
 
 

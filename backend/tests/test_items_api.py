@@ -81,3 +81,49 @@ def test_resolve_item(seeded_db: Session) -> None:
     assert resolve_item(seeded_db, "eel").item_id == 13422
     assert resolve_item(seeded_db, "nope") is None
     assert resolve_item(seeded_db, "  ") is None
+
+
+def test_search_by_category_and_profession_without_query(
+    client: TestClient, seeded_db: Session
+) -> None:
+    from app.models import Item, Recipe
+
+    seeded_db.add(Item(item_id=3818, name="Fadeleaf", item_class=7, item_subclass=9))
+    seeded_db.add(Item(item_id=6657, name="Savory Deviate Delight", item_class=0, item_subclass=5))
+    seeded_db.add(
+        Recipe(
+            recipe_id=9001,
+            name="Stonescale Oil",
+            profession="alchemy",
+            product_item_id=13423,
+            product_qty=1,
+            reagents=[[13422, 2]],
+        )
+    )
+    seeded_db.commit()
+
+    # Browse herbs without text query
+    herbs = client.get("/api/items/search", params={"category": "herb"}).json()["results"]
+    assert [h["name"] for h in herbs] == ["Fadeleaf"]
+    assert herbs[0]["category_label"] == "Herbs"
+
+    # Browse alchemy reagents without text query
+    reagents = client.get(
+        "/api/items/search",
+        params={"profession": "alchemy", "profession_role": "reagent"},
+    ).json()["results"]
+    assert [r["item_id"] for r in reagents] == [13422]
+
+    # Facets endpoint returns categories & professions
+    facets = client.get("/api/items/facets").json()
+    assert any(c["slug"] == "herb" for c in facets["categories"])
+    assert "alchemy" in facets["professions"]
+
+
+def test_health_includes_catalog_and_sync_telemetry(client: TestClient) -> None:
+    resp = client.get("/health")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["catalog"]["items"] >= 3
+    assert "last_sync" in body

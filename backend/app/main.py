@@ -5,14 +5,14 @@ from typing import Literal
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import Depends, FastAPI, HTTPException, Query, Response, status
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.db import Base, SessionLocal, engine, get_db
-from app.models import AlertLog, Item, PriceSnapshot
+from app.models import AlertLog, EtlRun, Item, PriceSnapshot, Recipe
 from app.schemas import WatchlistCreate, WatchlistUpdate
-from app.services import market
+from app.services import catalog, market
 from app.services import watchlist as watchlist_service
 from app.services.analytics import format_copper
 from app.services.etl import (
@@ -81,7 +81,13 @@ app.add_middleware(
 
 
 @app.get("/health")
-def health() -> dict:
+def health(db: Session = Depends(get_db)) -> dict:
+    last_run = db.scalar(
+        select(EtlRun)
+        .where(EtlRun.run_type == "hourly_scan")
+        .order_by(EtlRun.started_at.desc())
+        .limit(1)
+    )
     return {
         "status": "ok",
         "region": settings.region,
@@ -89,6 +95,24 @@ def health() -> dict:
         "faction": settings.faction,
         "house_id": settings.house_id,
         "attribution": "Data by Umbral Market (https://umbralmarket.com/forever)",
+        "catalog": {
+            "items": db.scalar(select(func.count(Item.item_id))) or 0,
+            "recipes": db.scalar(select(func.count(Recipe.recipe_id))) or 0,
+            "snapshots": db.scalar(select(func.count(PriceSnapshot.id))) or 0,
+        },
+        "last_sync": (
+            {
+                "status": last_run.status,
+                "started_at": last_run.started_at.isoformat(),
+                "finished_at": last_run.finished_at.isoformat() if last_run.finished_at else None,
+                "items_synced": last_run.items_synced,
+                "snapshots_written": last_run.snapshots_written,
+                "alerts_sent": last_run.alerts_sent,
+                "error_message": last_run.error_message,
+            }
+            if last_run
+            else None
+        ),
     }
 
 
@@ -147,13 +171,43 @@ def delete_watchlist_item(item_id: int, db: Session = Depends(get_db)) -> Respon
 # --- Items --------------------------------------------------------------------
 
 
+@app.get("/api/items/facets")
+def get_item_facets(db: Session = Depends(get_db)) -> dict:
+    return {
+        "categories": catalog.list_categories(),
+        "professions": catalog.list_professions(db),
+    }
+
+
 @app.get("/api/items/search")
 def search_items(
-    q: str = Query(min_length=1, max_length=100),
+    q: str = Query(default="", max_length=100),
+    category: str | None = Query(default=None, max_length=64),
+    profession: str | None = Query(default=None, max_length=64),
+    profession_role: Literal["all", "output", "reagent"] = Query(default="all"),
+    quality: int | None = Query(default=None, ge=0, le=5),
     limit: int = Query(default=10, ge=1, le=50),
     db: Session = Depends(get_db),
 ) -> dict:
-    return {"query": q, "results": market.search_items(db, q, limit=limit)}
+    if not q.strip() and not category and not profession and quality is None:
+        raise HTTPException(
+            status_code=422,
+            detail="Provide at least one filter: q, category, profession, or quality",
+        )
+    return {
+        "query": q,
+        "category": category,
+        "profession": profession,
+        "results": market.search_items(
+            db,
+            q=q,
+            limit=limit,
+            category=category,
+            profession=profession,
+            profession_role=profession_role,
+            quality=quality,
+        ),
+    }
 
 
 @app.get("/api/items/{item_id}")
@@ -209,17 +263,25 @@ def get_item_history(
 
 
 @app.get("/api/sniper/opportunities")
-def get_sniper_opportunities(db: Session = Depends(get_db)) -> dict:
+def get_sniper_opportunities(
+    min_liquidity: float | None = Query(default=None, ge=0, le=100),
+    sort_by: Literal["discount", "confidence"] = Query(default="discount"),
+    db: Session = Depends(get_db),
+) -> dict:
     return {
         "house_id": settings.house_id,
         **CREDIT,
-        "items": market.list_sniper_opportunities(db),
+        "items": market.list_sniper_opportunities(
+            db, min_liquidity=min_liquidity, sort_by=sort_by
+        ),
     }
 
 
 @app.get("/api/arbitrage/cook-vs-raw")
 def get_cook_vs_raw(
-    profession: str | None = Query(default=None, pattern="^(cooking|alchemy)$"),
+    profession: str | None = Query(default=None, max_length=64),
+    min_liquidity: float | None = Query(default=None, ge=0, le=100),
+    sort_by: Literal["profit", "roi", "confidence"] = Query(default="profit"),
     limit: int = Query(default=25, ge=1, le=100),
     db: Session = Depends(get_db),
 ) -> dict:
@@ -227,7 +289,13 @@ def get_cook_vs_raw(
         "house_id": settings.house_id,
         "ah_cut_rate": settings.ah_cut_rate,
         **CREDIT,
-        "recipes": market.list_craft_arbitrage(db, profession=profession, limit=limit),
+        "recipes": market.list_craft_arbitrage(
+            db,
+            profession=profession,
+            limit=limit,
+            min_liquidity=min_liquidity,
+            sort_by=sort_by,
+        ),
     }
 
 
@@ -270,9 +338,20 @@ async def trigger_etl_sync(
     client = UmbralMarketClient()
     seeded_days = 0
     synced_recipes = 0
-    if include_history:
+    has_history = db.scalar(
+        select(PriceSnapshot.id).where(PriceSnapshot.granularity == "1d").limit(1)
+    ) is not None
+    has_recipes_sync = db.scalar(
+        select(EtlRun.id)
+        .where(EtlRun.run_type == "recipes", EtlRun.status == "success")
+        .limit(1)
+    ) is not None
+
+    if include_history or not has_history:
         seeded_days = await seed_house_history(db, client)
+    if include_history or not has_recipes_sync:
         synced_recipes = await sync_recipes(db, client)
+
     scan_result = await run_hourly_scan(db, client)
     return {
         "seeded_days": seeded_days,
