@@ -255,13 +255,14 @@ def _resolve_reagent_node(
         for sub in recipes_by_product.get(item_id, []):
             if not sub.reagents or sub.product_qty <= 0:
                 continue
+            batches = math.ceil(qty / sub.product_qty)
             sub_children: list[CraftStep] = []
             sub_batch_cost = 0
             possible = True
             for sub_r_id, sub_r_qty in sub.reagents:
                 child = _resolve_reagent_node(
                     sub_r_id,
-                    sub_r_qty,
+                    sub_r_qty * batches,
                     recipes_by_product,
                     price_lookup,
                     item_names,
@@ -276,16 +277,15 @@ def _resolve_reagent_node(
                 sub_batch_cost += child.total_cost_copper
             if not possible:
                 continue
-            scaled_total = round((sub_batch_cost / sub.product_qty) * qty)
-            unit_cost = round(sub_batch_cost / sub.product_qty)
-            if best_craft is None or scaled_total < best_craft.total_cost_copper:
+            unit_cost = round(sub_batch_cost / qty)
+            if best_craft is None or sub_batch_cost < best_craft.total_cost_copper:
                 best_craft = CraftStep(
                     item_id=item_id,
                     item_name=name,
                     qty=qty,
                     action="craft",
                     unit_cost_copper=unit_cost,
-                    total_cost_copper=scaled_total,
+                    total_cost_copper=sub_batch_cost,
                     recipe_id=sub.recipe_id,
                     recipe_name=sub.recipe_name,
                     profession=sub.profession,

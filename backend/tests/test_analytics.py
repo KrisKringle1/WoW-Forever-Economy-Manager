@@ -129,3 +129,19 @@ def test_resolve_craft_dag_handles_cycles() -> None:
     assert res is not None
     assert res.optimal_reagent_cost_copper == 150
     assert res.steps[0].action == "buy"
+
+
+def test_resolve_craft_dag_uses_whole_batch_arithmetic() -> None:
+    # Intermediate recipe yields 3x Oil for 300c; target needs 1x Oil,
+    # so crafting requires 1 full batch (300c), not 100c.
+    # Buying 1x Oil costs 250c, so DAG should choose "buy" (250c < 300c).
+    oil = CraftRecipeSpec(10, "Stonescale Oil", "alchemy", 13423, 3, [[13422, 3]])
+    flask = CraftRecipeSpec(11, "Flask", "alchemy", 13510, 1, [[13423, 1]])
+    res = resolve_craft_dag(
+        flask,
+        recipes_by_product={13423: [oil], 13510: [flask]},
+        price_lookup={13422: 100, 13423: 250, 13510: 500},
+    )
+    assert res is not None
+    assert res.optimal_reagent_cost_copper == 250
+    assert res.steps[0].action == "buy"

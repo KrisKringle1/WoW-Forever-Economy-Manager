@@ -14,6 +14,7 @@ import {
   Stack,
   Text,
   TextInput,
+  UnstyledButton,
 } from "@mantine/core";
 import { useClickOutside, useDebouncedValue } from "@mantine/hooks";
 import { IconCheck, IconPlus, IconSearch } from "@tabler/icons-react";
@@ -53,7 +54,7 @@ export default function ItemSearch({ watchedIds, onSelect, onWatch }: Props) {
     if (hasFilter) {
       setOpen(true);
     }
-  }, [hasFilter]);
+  }, [debounced, category, profession, hasFilter]);
 
   function choose(item: SearchResult) {
     onSelect(item);
@@ -80,7 +81,8 @@ export default function ItemSearch({ watchedIds, onSelect, onWatch }: Props) {
       setActive((i) => (i - 1 + results.length) % results.length);
     } else if (e.key === "Enter") {
       e.preventDefault();
-      choose(results[active]);
+      const target = results[active] ?? results[0];
+      if (target) choose(target);
     } else if (e.key === "Escape") {
       setOpen(false);
     }
@@ -156,18 +158,22 @@ export default function ItemSearch({ watchedIds, onSelect, onWatch }: Props) {
                   const watched = watchedIds.has(r.item_id) || r.is_watched;
                   const icon = iconUrl(r.icon);
                   return (
-                    <Box
+                    <Group
                       key={r.item_id}
                       role="option"
                       aria-selected={idx === active}
                       onMouseEnter={() => setActive(idx)}
-                      onClick={() => choose(r)}
+                      justify="space-between"
+                      wrap="nowrap"
+                      gap="sm"
                       px="sm"
                       py="xs"
                       bg={idx === active ? "dark.5" : "transparent"}
-                      style={{ display: "block", width: "100%", cursor: "pointer" }}
                     >
-                      <Group justify="space-between" wrap="nowrap" gap="sm">
+                      <UnstyledButton
+                        onClick={() => choose(r)}
+                        style={{ display: "flex", alignItems: "center", flex: 1, minWidth: 0 }}
+                      >
                         <Group wrap="nowrap" gap="sm" miw={0} flex={1}>
                           <Avatar src={icon} size="sm" radius="sm" alt={r.name}>
                             {r.name.slice(0, 1)}
@@ -185,32 +191,29 @@ export default function ItemSearch({ watchedIds, onSelect, onWatch }: Props) {
                             </Text>
                           </Box>
                         </Group>
-                        {watched ? (
-                          <Badge
-                            color="teal"
-                            variant="light"
-                            size="sm"
-                            leftSection={<IconCheck size={12} />}
-                          >
-                            Watching
-                          </Badge>
-                        ) : (
-                          <Button
-                            size="compact-xs"
-                            variant="light"
-                            color="teal"
-                            loading={pendingId === r.item_id}
-                            leftSection={<IconPlus size={12} />}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void watch(r);
-                            }}
-                          >
-                            Watch
-                          </Button>
-                        )}
-                      </Group>
-                    </Box>
+                      </UnstyledButton>
+                      {watched ? (
+                        <Badge
+                          color="teal"
+                          variant="light"
+                          size="sm"
+                          leftSection={<IconCheck size={12} />}
+                        >
+                          Watching
+                        </Badge>
+                      ) : (
+                        <Button
+                          size="compact-xs"
+                          variant="light"
+                          color="teal"
+                          loading={pendingId === r.item_id}
+                          leftSection={<IconPlus size={12} />}
+                          onClick={() => void watch(r)}
+                        >
+                          Watch
+                        </Button>
+                      )}
+                    </Group>
                   );
                 })}
               </Stack>

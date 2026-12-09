@@ -365,10 +365,19 @@ def list_craft_arbitrage(
         if arb is None:
             continue
         product_snap = latest.get(arb.product_item_id)
-        liq = compute_liquidity_score(
-            product_snap.sold_per_day if product_snap else None,
-            product_snap.quantity if product_snap else None,
-        )
+        if product_snap and product_snap.min_buyout > 0:
+            prod_stats = compute_price_stats(
+                product_snap.min_buyout,
+                historical_medians(db, house_id, arb.product_item_id, product_snap.ts),
+            )
+            liq = compute_liquidity_score(
+                product_snap.sold_per_day,
+                product_snap.quantity,
+                std_dev=prod_stats.std_dev,
+                mean_price=prod_stats.mean,
+            )
+        else:
+            liq = compute_liquidity_score(None, None)
         if min_liquidity is not None and liq.score < min_liquidity:
             continue
         results.append(

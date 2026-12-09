@@ -341,11 +341,15 @@ async def trigger_etl_sync(
     has_history = db.scalar(
         select(PriceSnapshot.id).where(PriceSnapshot.granularity == "1d").limit(1)
     ) is not None
-    has_recipes = db.scalar(select(Recipe.recipe_id).limit(1)) is not None
+    has_recipes_sync = db.scalar(
+        select(EtlRun.id)
+        .where(EtlRun.run_type == "recipes", EtlRun.status == "success")
+        .limit(1)
+    ) is not None
 
     if include_history or not has_history:
         seeded_days = await seed_house_history(db, client)
-    if include_history or not has_recipes:
+    if include_history or not has_recipes_sync:
         synced_recipes = await sync_recipes(db, client)
 
     scan_result = await run_hourly_scan(db, client)

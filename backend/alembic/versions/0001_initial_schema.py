@@ -17,10 +17,27 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 
+def _record_owned(bind: sa.Connection, rev: str, table_name: str) -> None:
+    bind.execute(
+        sa.text(
+            "INSERT INTO _alembic_owned_tables (revision, table_name) VALUES (:rev, :tbl)"
+        ),
+        {"rev": rev, "tbl": table_name},
+    )
+
+
 def upgrade() -> None:
     bind = op.get_bind()
     inspector = sa.inspect(bind)
     existing = set(inspector.get_table_names())
+
+    if "_alembic_owned_tables" not in existing:
+        op.create_table(
+            "_alembic_owned_tables",
+            sa.Column("revision", sa.String(length=64), nullable=False),
+            sa.Column("table_name", sa.String(length=128), nullable=False),
+            sa.PrimaryKeyConstraint("revision", "table_name"),
+        )
 
     if "items" not in existing:
         op.create_table(
@@ -34,6 +51,7 @@ def upgrade() -> None:
             sa.Column("item_level", sa.Integer(), nullable=False, server_default="0"),
         )
         op.create_index("ix_items_name", "items", ["name"])
+        _record_owned(bind, revision, "items")
 
     if "price_snapshots" not in existing:
         op.create_table(
@@ -58,6 +76,7 @@ def upgrade() -> None:
         op.create_index("ix_price_snapshots_item_id", "price_snapshots", ["item_id"])
         op.create_index("ix_price_snapshots_ts", "price_snapshots", ["ts"])
         op.create_index("ix_snapshot_lookup", "price_snapshots", ["house_id", "item_id", "ts"])
+        _record_owned(bind, revision, "price_snapshots")
 
     if "watchlist_items" not in existing:
         op.create_table(
@@ -70,6 +89,7 @@ def upgrade() -> None:
             sa.Column("enabled", sa.Boolean(), nullable=False, server_default=sa.true()),
             sa.Column("notes", sa.String(length=255), nullable=False, server_default=""),
         )
+        _record_owned(bind, revision, "watchlist_items")
 
     if "alert_subscriptions" not in existing:
         op.create_table(
@@ -86,6 +106,7 @@ def upgrade() -> None:
             "alert_subscriptions",
             ["discord_user_id"],
         )
+        _record_owned(bind, revision, "alert_subscriptions")
 
     if "alert_logs" not in existing:
         op.create_table(
@@ -105,6 +126,7 @@ def upgrade() -> None:
         op.create_index("ix_alert_logs_house_id", "alert_logs", ["house_id"])
         op.create_index("ix_alert_logs_item_id", "alert_logs", ["item_id"])
         op.create_index("ix_alert_logs_scan_ts", "alert_logs", ["scan_ts"])
+        _record_owned(bind, revision, "alert_logs")
 
     if "recipes" not in existing:
         op.create_table(
@@ -121,9 +143,22 @@ def upgrade() -> None:
         op.create_index("ix_recipes_name", "recipes", ["name"])
         op.create_index("ix_recipes_profession", "recipes", ["profession"])
         op.create_index("ix_recipes_product_item_id", "recipes", ["product_item_id"])
+        _record_owned(bind, revision, "recipes")
 
 
 def downgrade() -> None:
+    bind = op.get_bind()
+    inspector = sa.inspect(bind)
+    if "_alembic_owned_tables" not in inspector.get_table_names():
+        return
+
+    owned = {
+        row[0]
+        for row in bind.execute(
+            sa.text("SELECT table_name FROM _alembic_owned_tables WHERE revision = :rev"),
+            {"rev": revision},
+        ).fetchall()
+    }
     for table in (
         "recipes",
         "alert_logs",
@@ -132,4 +167,7 @@ def downgrade() -> None:
         "price_snapshots",
         "items",
     ):
-        op.drop_table(table)
+        if table in owned and table in inspector.get_table_names():
+            op.drop_table(table)
+
+    op.drop_table("_alembic_owned_tables")
