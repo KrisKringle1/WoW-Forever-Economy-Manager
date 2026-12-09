@@ -126,3 +126,34 @@ def test_ledger_api_endpoints(client, db_session):
     del_resp = client.delete(f"/api/ledger/{created['id']}")
     assert del_resp.status_code == 204
     assert client.get("/api/ledger").json() == []
+
+
+def test_unmatched_sell_does_not_inflate_pnl_and_timestamps_validated(db_session):
+    _seed_item_and_price(db_session, item_id=13444, name="Dreamfoil", min_buyout=20_000)
+
+    # Sell 5 with no prior buy -> should not count as realized profit
+    ledger.create_trade(
+        db_session,
+        house_id=settings.house_id,
+        item_id=13444,
+        side="sell",
+        quantity=5,
+        unit_price_copper=20_000,
+    )
+    summary = ledger.compute_ledger_summary(db_session, house_id=settings.house_id)
+    assert summary["total_realized_pnl_copper"] == 0
+    assert summary["sell_count"] == 0
+    assert summary["unmatched_sold_qty"] == 5
+
+    # Invalid timestamp should report a row error; missing timestamp should dedup stably
+    bad_csv = "item_name,side,quantity,unit_price_copper,executed_at\nDreamfoil,buy,2,10000,not-a-date\n"
+    bad_res = ledger.import_trades_csv(db_session, house_id=settings.house_id, csv_text=bad_csv)
+    assert bad_res["imported"] == 0
+    assert len(bad_res["errors"]) == 1
+
+    no_ts_csv = "item_name,side,quantity,unit_price_copper\nDreamfoil,buy,2,10000\n"
+    r1 = ledger.import_trades_csv(db_session, house_id=settings.house_id, csv_text=no_ts_csv)
+    r2 = ledger.import_trades_csv(db_session, house_id=settings.house_id, csv_text=no_ts_csv)
+    assert r1["imported"] == 1
+    assert r2["imported"] == 0
+    assert r2["skipped_duplicates"] == 1

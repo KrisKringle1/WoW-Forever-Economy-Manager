@@ -4,7 +4,8 @@ import io
 from collections import defaultdict, deque
 from datetime import UTC, datetime
 
-from sqlalchemy import desc, select
+from sqlalchemy import desc, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -12,19 +13,19 @@ from app.models import Item, PriceSnapshot, Trade
 from app.services.analytics import format_copper
 
 
-def _parse_timestamp(raw: str | None) -> datetime:
+def _parse_timestamp(raw: str | None) -> datetime | None:
     if not raw or not raw.strip():
-        return datetime.now(UTC).replace(tzinfo=None)
+        return None
     val = raw.strip()
     if val.isdigit():
         return datetime.fromtimestamp(int(val), tz=UTC).replace(tzinfo=None)
     try:
         dt = datetime.fromisoformat(val)
-        if dt.tzinfo is not None:
-            dt = dt.astimezone(UTC).replace(tzinfo=None)
-        return dt
-    except ValueError:
-        return datetime.now(UTC).replace(tzinfo=None)
+    except ValueError as exc:
+        raise ValueError(f"Invalid timestamp '{val}'") from exc
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(UTC).replace(tzinfo=None)
+    return dt
 
 
 def _resolve_item(
@@ -133,16 +134,27 @@ def delete_trade(db: Session, *, house_id: int, trade_id: int) -> bool:
 def _latest_mark_prices(db: Session, house_id: int, item_ids: list[int]) -> dict[int, int]:
     if not item_ids:
         return {}
-    prices: dict[int, int] = {}
-    for iid in item_ids:
-        snap = db.scalar(
-            select(PriceSnapshot)
-            .where(PriceSnapshot.house_id == house_id, PriceSnapshot.item_id == iid)
-            .order_by(desc(PriceSnapshot.ts))
-            .limit(1)
+    latest_ts = (
+        select(
+            PriceSnapshot.item_id,
+            func.max(PriceSnapshot.ts).label("max_ts"),
         )
-        if snap:
-            prices[iid] = snap.min_buyout if snap.min_buyout > 0 else snap.market_value
+        .where(PriceSnapshot.house_id == house_id, PriceSnapshot.item_id.in_(item_ids))
+        .group_by(PriceSnapshot.item_id)
+        .subquery()
+    )
+    rows = db.scalars(
+        select(PriceSnapshot).join(
+            latest_ts,
+            (PriceSnapshot.item_id == latest_ts.c.item_id)
+            & (PriceSnapshot.ts == latest_ts.c.max_ts),
+        ).where(PriceSnapshot.house_id == house_id)
+    ).all()
+    prices: dict[int, int] = {}
+    for snap in rows:
+        price = snap.min_buyout if snap.min_buyout > 0 else snap.market_value
+        if price > 0:
+            prices[snap.item_id] = price
     return prices
 
 
@@ -161,10 +173,12 @@ def compute_ledger_summary(db: Session, *, house_id: int) -> dict:
     realized_by_item: dict[int, int] = defaultdict(int)
     bought_qty_by_item: dict[int, int] = defaultdict(int)
     sold_qty_by_item: dict[int, int] = defaultdict(int)
+    unmatched_sold_by_item: dict[int, int] = defaultdict(int)
 
     total_bought_copper = 0
     total_sold_net_copper = 0
     total_realized_pnl = 0
+    total_unmatched_sold_qty = 0
     sell_count = 0
     winning_sells = 0
 
@@ -175,7 +189,6 @@ def compute_ledger_summary(db: Session, *, house_id: int) -> dict:
             bought_qty_by_item[t.item_id] += t.quantity
             total_bought_copper += t.quantity * t.unit_price_copper
         else:
-            sell_count += 1
             sold_qty_by_item[t.item_id] += t.quantity
             gross = t.quantity * t.unit_price_copper
             net_proceeds = gross - t.ah_cut_copper
@@ -194,11 +207,23 @@ def compute_ledger_summary(db: Session, *, house_id: int) -> dict:
                 else:
                     queue[0][0] -= take
 
-            pnl = net_proceeds - cost_basis
-            realized_by_item[t.item_id] += pnl
-            total_realized_pnl += pnl
-            if pnl > 0:
-                winning_sells += 1
+            matched_qty = t.quantity - remaining
+            if remaining > 0:
+                unmatched_sold_by_item[t.item_id] += remaining
+                total_unmatched_sold_qty += remaining
+
+            if matched_qty > 0:
+                sell_count += 1
+                matched_net = (
+                    net_proceeds
+                    if matched_qty == t.quantity
+                    else round(net_proceeds * (matched_qty / t.quantity))
+                )
+                pnl = matched_net - cost_basis
+                realized_by_item[t.item_id] += pnl
+                total_realized_pnl += pnl
+                if pnl > 0:
+                    winning_sells += 1
 
     open_item_ids = [iid for iid, q in lots_by_item.items() if sum(x[0] for x in q) > 0]
     mark_prices = _latest_mark_prices(db, house_id, open_item_ids)
@@ -238,6 +263,7 @@ def compute_ledger_summary(db: Session, *, house_id: int) -> dict:
                 "realized_pnl_formatted": format_copper(realized_by_item[iid]),
                 "bought_qty": bought_qty_by_item[iid],
                 "sold_qty": sold_qty_by_item[iid],
+                "unmatched_sold_qty": unmatched_sold_by_item[iid],
             }
         )
 
@@ -247,6 +273,7 @@ def compute_ledger_summary(db: Session, *, house_id: int) -> dict:
         "trade_count": len(trades),
         "sell_count": sell_count,
         "win_rate_pct": win_rate,
+        "unmatched_sold_qty": total_unmatched_sold_qty,
         "open_positions_count": len(open_item_ids),
         "total_bought_copper": total_bought_copper,
         "total_bought_formatted": format_copper(total_bought_copper),
@@ -303,7 +330,8 @@ def import_trades_csv(db: Session, *, house_id: int, csv_text: str) -> dict:
                 item_name = row.get("itemName") or None
                 qty = int(row.get("quantity") or 0)
                 unit_price = int(float(row.get("price") or 0))
-                exec_dt = _parse_timestamp(row.get("time"))
+                raw_ts = row.get("time", "")
+                exec_dt = _parse_timestamp(raw_ts)
                 notes = row.get("source") or "TSM import"
                 source = "tsm"
             else:
@@ -318,31 +346,39 @@ def import_trades_csv(db: Session, *, house_id: int, csv_text: str) -> dict:
                     unit_price = round(float(row["price_gold"]) * 10_000)
                 else:
                     raise ValueError("Missing unit_price_copper or price_gold")
-                exec_dt = _parse_timestamp(row.get("executed_at"))
+                raw_ts = row.get("executed_at", "")
+                exec_dt = _parse_timestamp(raw_ts)
                 notes = row.get("notes", "")
                 source = "csv"
 
             resolved_id, resolved_name = _resolve_item(db, item_id=item_id, item_name=item_name)
-            digest_input = f"{source}|{resolved_id}|{side}|{qty}|{unit_price}|{exec_dt.isoformat()}"
+            ts_key = exec_dt.isoformat() if exec_dt is not None else raw_ts
+            digest_input = f"{source}|{resolved_id}|{side}|{qty}|{unit_price}|{ts_key}"
             ext_id = row.get("external_id") or hashlib.sha256(digest_input.encode()).hexdigest()[:32]
 
             if ext_id in existing_ext_ids:
                 skipped += 1
                 continue
 
-            create_trade(
-                db,
-                house_id=house_id,
-                item_id=resolved_id,
-                item_name=resolved_name,
-                side=side,
-                quantity=qty,
-                unit_price_copper=unit_price,
-                source=source,
-                external_id=ext_id,
-                notes=notes,
-                executed_at=exec_dt,
-            )
+            try:
+                create_trade(
+                    db,
+                    house_id=house_id,
+                    item_id=resolved_id,
+                    item_name=resolved_name,
+                    side=side,
+                    quantity=qty,
+                    unit_price_copper=unit_price,
+                    source=source,
+                    external_id=ext_id,
+                    notes=notes,
+                    executed_at=exec_dt,
+                )
+            except IntegrityError:
+                db.rollback()
+                existing_ext_ids.add(ext_id)
+                skipped += 1
+                continue
             existing_ext_ids.add(ext_id)
             imported += 1
         except (ValueError, TypeError, KeyError) as exc:

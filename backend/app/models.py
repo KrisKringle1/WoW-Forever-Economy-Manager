@@ -120,6 +120,7 @@ class Trade(Base):
 
     __tablename__ = "trades"
     __table_args__ = (
+        UniqueConstraint("house_id", "external_id", name="uq_trade_house_external_id"),
         Index("ix_trades_house_item_exec", "house_id", "item_id", "executed_at"),
     )
 

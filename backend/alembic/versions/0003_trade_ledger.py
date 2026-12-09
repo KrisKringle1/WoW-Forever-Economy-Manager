@@ -37,6 +37,7 @@ def upgrade() -> None:
             sa.Column("notes", sa.String(length=255), nullable=False, server_default=""),
             sa.Column("executed_at", sa.DateTime(), nullable=False),
             sa.Column("created_at", sa.DateTime(), nullable=False),
+            sa.UniqueConstraint("house_id", "external_id", name="uq_trade_house_external_id"),
         )
         op.create_index("ix_trades_house_id", "trades", ["house_id"])
         op.create_index("ix_trades_item_id", "trades", ["item_id"])

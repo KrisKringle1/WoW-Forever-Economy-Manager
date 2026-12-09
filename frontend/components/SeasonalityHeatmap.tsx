@@ -87,6 +87,9 @@ export default function SeasonalityHeatmap({ data }: { data: SeasonalityResponse
                     return (
                       <Tooltip key={`${dow}-${hour}`} label={label} withArrow>
                         <Box
+                          role="img"
+                          aria-label={label}
+                          tabIndex={0}
                           style={{
                             height: 20,
                             borderRadius: 3,
