@@ -18,6 +18,7 @@ import {
   Stack,
   Switch,
   Table,
+  Tabs,
   Text,
   Title,
   Tooltip,
@@ -32,8 +33,11 @@ import {
 } from "@tabler/icons-react";
 import { Fragment, useEffect, useMemo, useState } from "react";
 
+import BacktesterPanel from "@/components/BacktesterPanel";
 import ItemSearch from "@/components/ItemSearch";
 import PriceChart from "@/components/PriceChart";
+import SeasonalityHeatmap from "@/components/SeasonalityHeatmap";
+import TradeLedger from "@/components/TradeLedger";
 import WatchlistTable from "@/components/WatchlistTable";
 import { API_BASE, type CraftStep, type SearchResult, type WatchlistUpdate } from "@/lib/api";
 import {
@@ -44,6 +48,7 @@ import {
   useHealth,
   useItemFacets,
   useItemHistory,
+  useItemSeasonality,
   useItemSummary,
   useSniperOpportunities,
   useSyncMutation,
@@ -104,6 +109,7 @@ export default function DashboardPage() {
   );
   const itemQuery = useItemSummary(selected?.id ?? null);
   const historyQuery = useItemHistory(selected?.id ?? null, historyDays);
+  const seasonalityQuery = useItemSeasonality(selected?.id ?? null, historyDays);
 
   const addWatch = useAddWatchMutation();
   const updateWatch = useUpdateWatchMutation();
@@ -200,6 +206,16 @@ export default function DashboardPage() {
           </Alert>
         )}
 
+        <Tabs defaultValue="market" keepMounted={false}>
+          <Tabs.List mb="md">
+            <Tabs.Tab value="market">Market &amp; Sniper</Tabs.Tab>
+            <Tabs.Tab value="ledger">Trade Ledger</Tabs.Tab>
+            <Tabs.Tab value="backtester">Strategy Backtester</Tabs.Tab>
+          </Tabs.List>
+
+          <Tabs.Panel value="market">
+            <Stack gap="xl">
+
         {/* Selected item stats + chart */}
         <Paper withBorder p="md" radius="md" bg="dark.7">
           {summary && (
@@ -252,6 +268,11 @@ export default function DashboardPage() {
             onDaysChange={setHistoryDays}
             loading={historyQuery.isFetching}
           />
+          {seasonalityQuery.data && seasonalityQuery.data.cells.length > 0 && (
+            <Box mt="md">
+              <SeasonalityHeatmap data={seasonalityQuery.data} />
+            </Box>
+          )}
         </Paper>
 
         {/* Watchlist management + sniper feed */}
@@ -488,6 +509,17 @@ export default function DashboardPage() {
             </Table.ScrollContainer>
           </Paper>
         </Box>
+            </Stack>
+          </Tabs.Panel>
+
+          <Tabs.Panel value="ledger">
+            <TradeLedger />
+          </Tabs.Panel>
+
+          <Tabs.Panel value="backtester">
+            <BacktesterPanel selectedItem={selected} />
+          </Tabs.Panel>
+        </Tabs>
 
         <Divider color="dark.5" />
         <Text size="xs" c="dimmed" ta="center">

@@ -23,8 +23,9 @@ from app.config import settings
 from app.db import Base, SessionLocal, engine
 from app.models import AlertLog, Item, WatchlistItem
 from app.schemas import WatchlistCreate
-from app.services import market
+from app.services import ledger, market
 from app.services import watchlist as watchlist_service
+from app.services.analytics import format_copper
 
 logger = logging.getLogger("forever.bot")
 
@@ -249,6 +250,44 @@ async def item_autocomplete(
     return [app_commands.Choice(name=label, value=value) for label, value in choices]
 
 
+def lookup_seasonality(db: Session, query: str, days: int = 30) -> dict | None:
+    item = market.resolve_item(db, query)
+    if item is None:
+        return None
+    return market.get_item_seasonality(db, item.item_id, days=days)
+
+
+def log_trade_cmd(
+    db: Session,
+    query: str,
+    side: str,
+    quantity: int,
+    price_gold: float,
+    notes: str = "Discord /log",
+) -> dict | None:
+    item = market.resolve_item(db, query)
+    if item is None:
+        return None
+    unit_price_copper = round(price_gold * 10_000)
+    trade = ledger.create_trade(
+        db,
+        house_id=settings.house_id,
+        item_id=item.item_id,
+        item_name=item.name,
+        side=side,
+        quantity=quantity,
+        unit_price_copper=unit_price_copper,
+        notes=notes,
+    )
+    return {
+        "item_name": trade.item_name,
+        "side": trade.side,
+        "quantity": trade.quantity,
+        "unit_price_formatted": format_copper(trade.unit_price_copper),
+        "total_formatted": format_copper(trade.quantity * trade.unit_price_copper),
+    }
+
+
 def register_commands(tree: app_commands.CommandTree) -> None:
     @tree.command(name="price", description="Live buyout, 30d median, Z-score and supply")
     @app_commands.describe(item="Item name or ID")
@@ -371,6 +410,56 @@ def register_commands(tree: app_commands.CommandTree) -> None:
         await interaction.followup.send(
             embed=bot_embeds.browse_embed(results, category, profession)
         )
+
+    @tree.command(name="log", description="Log a buy or sell trade to your portfolio ledger")
+    @app_commands.describe(
+        side="Buy or sell",
+        item="Item name or ID",
+        quantity="Number of units",
+        price_gold="Unit price in gold (e.g. 1.5 for 1g 50s)",
+    )
+    @app_commands.choices(
+        side=[
+            app_commands.Choice(name="Buy", value="buy"),
+            app_commands.Choice(name="Sell", value="sell"),
+        ]
+    )
+    @app_commands.autocomplete(item=item_autocomplete)
+    async def log_cmd(
+        interaction: discord.Interaction,
+        side: app_commands.Choice[str],
+        item: str,
+        quantity: app_commands.Range[int, 1, 100000],
+        price_gold: app_commands.Range[float, 0.0, 1000000.0],
+    ) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        logged = await run_db(log_trade_cmd, item, side.value, quantity, price_gold)
+        if logged is None:
+            await interaction.followup.send(f"No item found matching **{item}**.")
+            return
+        emoji = "🟢" if logged["side"] == "buy" else "🔵"
+        await interaction.followup.send(
+            f"{emoji} Logged **{logged['side'].upper()}** {logged['quantity']}× **{logged['item_name']}** @ `{logged['unit_price_formatted']}` (Total: `{logged['total_formatted']}`)."
+        )
+
+    @tree.command(name="pnl", description="Show portfolio realized & unrealized P&L summary")
+    async def pnl_cmd(interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        summary = await run_db(
+            lambda db: ledger.compute_ledger_summary(db, house_id=settings.house_id)
+        )
+        await interaction.followup.send(embed=bot_embeds.pnl_embed(summary))
+
+    @tree.command(name="seasonality", description="Show best buy & raid-night sell windows for an item")
+    @app_commands.describe(item="Item name or ID")
+    @app_commands.autocomplete(item=item_autocomplete)
+    async def seasonality_cmd(interaction: discord.Interaction, item: str) -> None:
+        await interaction.response.defer(thinking=True)
+        data = await run_db(lookup_seasonality, item)
+        if data is None:
+            await interaction.followup.send(f"No price history found for **{item}**.")
+            return
+        await interaction.followup.send(embed=bot_embeds.seasonality_embed(data))
 
 
 def main() -> None:

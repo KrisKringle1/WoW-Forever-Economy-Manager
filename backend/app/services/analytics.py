@@ -1,6 +1,8 @@
 import math
 import statistics
+from collections import defaultdict
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Literal
 
 
@@ -425,3 +427,58 @@ FISHING_ZONES = [
         ],
     },
 ]
+
+DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+
+def compute_seasonality(snapshots: list[tuple[int, int, int]]) -> dict:
+    """
+    Aggregate (ts, min_buyout, quantity) snapshots into a 7x24 day-of-week x hour-of-day matrix.
+    Uses UTC timestamps. Returns cells, overall mean, best_buy_window, and best_sell_window.
+    """
+    valid = [(ts, p, q) for ts, p, q in snapshots if p > 0]
+    if not valid:
+        return {
+            "sample_count": 0,
+            "overall_mean_copper": 0,
+            "overall_mean_formatted": "0c",
+            "best_buy_window": None,
+            "best_sell_window": None,
+            "cells": [],
+        }
+
+    overall_mean = statistics.mean(p for _, p, _ in valid)
+    buckets: dict[tuple[int, int], list[tuple[int, int]]] = defaultdict(list)
+    for ts, price, qty in valid:
+        dt = datetime.fromtimestamp(ts, tz=UTC)
+        buckets[(dt.weekday(), dt.hour)].append((price, qty))
+
+    cells = []
+    for (dow, hour), entries in sorted(buckets.items()):
+        avg_price = round(statistics.mean(p for p, _ in entries))
+        avg_qty = round(statistics.mean(q for _, q in entries), 1)
+        rel_pct = round(((avg_price - overall_mean) / overall_mean) * 100.0, 2) if overall_mean > 0 else 0.0
+        cells.append(
+            {
+                "day_of_week": dow,
+                "day_name": DAY_NAMES[dow],
+                "hour_of_day": hour,
+                "avg_price_copper": avg_price,
+                "avg_price_formatted": format_copper(avg_price),
+                "avg_quantity": avg_qty,
+                "sample_count": len(entries),
+                "relative_pct": rel_pct,
+            }
+        )
+
+    best_buy = min(cells, key=lambda c: c["avg_price_copper"])
+    best_sell = max(cells, key=lambda c: c["avg_price_copper"])
+
+    return {
+        "sample_count": len(valid),
+        "overall_mean_copper": round(overall_mean),
+        "overall_mean_formatted": format_copper(overall_mean),
+        "best_buy_window": best_buy,
+        "best_sell_window": best_sell,
+        "cells": cells,
+    }

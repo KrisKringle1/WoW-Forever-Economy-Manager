@@ -113,3 +113,26 @@ class EtlRun(Base):
     snapshots_written: Mapped[int] = mapped_column(Integer, default=0)
     alerts_sent: Mapped[int] = mapped_column(Integer, default=0)
     error_message: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
+
+class Trade(Base):
+    """Logged buy/sell auction trade for portfolio & FIFO P&L tracking."""
+
+    __tablename__ = "trades"
+    __table_args__ = (
+        Index("ix_trades_house_item_exec", "house_id", "item_id", "executed_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    house_id: Mapped[int] = mapped_column(Integer, index=True)
+    item_id: Mapped[int] = mapped_column(Integer, index=True)
+    item_name: Mapped[str] = mapped_column(String(255))
+    side: Mapped[str] = mapped_column(String(8), index=True)  # "buy" | "sell"
+    quantity: Mapped[int] = mapped_column(Integer)
+    unit_price_copper: Mapped[int] = mapped_column(Integer)
+    ah_cut_copper: Mapped[int] = mapped_column(Integer, default=0)
+    source: Mapped[str] = mapped_column(String(16), default="manual")  # manual | csv | tsm
+    external_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    notes: Mapped[str] = mapped_column(String(255), default="")
+    executed_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)

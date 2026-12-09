@@ -51,7 +51,7 @@ Tracking the evolution of `WoW-Forever-Economy-Manager` into a **real-time marke
 - [x] **Liquidity & Confidence Scoring**: Combine `sold_per_day`, `quantity`, and `std_dev` so illiquid items don't pollute top rankings.
 - [x] **Multi-Step Crafting Arbitrage (DAG Resolver)**: Extend `compute_craft_arbitrage` to compare buying intermediate reagents vs. crafting them from raw materials.
 - [x] **Category & Profession Search / Browser**: Browse and filter the catalog by WoW item category (`item_class`/`item_subclass`) and crafting profession (`Recipe.profession` + reagents) in the API, UI, and Discord `/browse`.
-- [ ] **Seasonality & Raid-Night Heatmaps**: Aggregate `PriceSnapshot` by day-of-week and hour-of-day.
+- [x] **Seasonality & Raid-Night Heatmaps**: Aggregate `PriceSnapshot` by day-of-week and hour-of-day.
 - [x] **Engineering Polish**:
   - Alembic database migrations (`alembic/` + `EtlRun` audit table)
   - ETL telemetry (`/health` + UI sync status badge)
@@ -61,7 +61,7 @@ Tracking the evolution of `WoW-Forever-Economy-Manager` into a **real-time marke
 
 ## Phase 3 — Trade Ledger & Strategy Backtester
 
-- [ ] **Portfolio & Trade Ledger**: Log buys/sells (or CSV/TSM import) for realized/unrealized P&L tracking.
-- [ ] **Stretch Goal — Historical Strategy Backtester & Paper-Trading Simulator**:
+- [x] **Portfolio & Trade Ledger**: Log buys/sells (or CSV/TSM import) for realized/unrealized P&L tracking.
+- [x] **Stretch Goal — Historical Strategy Backtester & Paper-Trading Simulator**:
   - Replay user-defined rules (e.g., *"Buy when `Z <= -1.8` and `sold_per_day >= 5`, hold <= 72h, sell at 7d median"*) over stored `PriceSnapshot` history
   - Render equity curve, win rate, and max drawdown
