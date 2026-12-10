@@ -179,6 +179,7 @@ export interface SeasonalityResponse {
   is_flat?: boolean;
   distinct_slots?: number;
   distinct_days?: number;
+  timezone?: string;
   cells: SeasonalityCell[];
 }
 
@@ -395,8 +396,10 @@ export const api = {
   item: (itemId: number) => request<MarketSummary>(`/api/items/${itemId}`),
   history: (itemId: number, days: number) =>
     request<{ name: string; points: HistoryPoint[] }>(`/api/items/${itemId}/history?days=${days}`),
-  seasonality: (itemId: number, days: number) =>
-    request<SeasonalityResponse>(`/api/items/${itemId}/seasonality?days=${days}`),
+  seasonality: (itemId: number, days: number, tz = "UTC") =>
+    request<SeasonalityResponse>(
+      `/api/items/${itemId}/seasonality?days=${days}&tz=${encodeURIComponent(tz)}`,
+    ),
 
   ledger: (opts?: { itemId?: number; side?: "buy" | "sell"; limit?: number }) => {
     const sp = new URLSearchParams();

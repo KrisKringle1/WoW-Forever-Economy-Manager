@@ -465,6 +465,7 @@ def get_item_seasonality(
     item_id: int,
     days: int = 30,
     house_id: int | None = None,
+    tz_name: str = "UTC",
 ) -> dict | None:
     house_id = house_id or settings.house_id
 
@@ -481,18 +482,24 @@ def get_item_seasonality(
         return list(db.scalars(q.where(PriceSnapshot.ts >= cutoff).order_by(PriceSnapshot.ts)).all())
 
     hourly_snaps = _load_snaps("1h")
-    hourly_result = compute_seasonality([(s.ts, s.min_buyout, s.quantity) for s in hourly_snaps])
+    hourly_result = compute_seasonality(
+        [(s.ts, s.min_buyout, s.quantity) for s in hourly_snaps],
+        tz_name=tz_name,
+    )
     hourly_slots = hourly_result["distinct_slots"]
 
     granularity = "1h"
     result = hourly_result
 
     # If hourly coverage is still sparse (< 2 days or < 12 slots), prefer daily snapshots
-    # when they provide broader day-of-week coverage.
+    # when they provide broader day-of-week coverage. Daily rollups are keyed in UTC.
     if hourly_result["distinct_days"] < 2 or hourly_slots < 12:
         daily_snaps = _load_snaps("1d")
         if daily_snaps:
-            daily_result = compute_seasonality([(s.ts, s.min_buyout, s.quantity) for s in daily_snaps])
+            daily_result = compute_seasonality(
+                [(s.ts, s.min_buyout, s.quantity) for s in daily_snaps],
+                tz_name="UTC",
+            )
             if hourly_result["sample_count"] == 0 or daily_result["distinct_days"] > hourly_result["distinct_days"]:
                 granularity = "1d"
                 result = daily_result

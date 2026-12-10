@@ -48,10 +48,16 @@ import {
 export default function DashboardPage() {
   const [selected, setSelected] = useState<{ id: number; name: string } | null>(null);
   const [historyDays, setHistoryDays] = useState(30);
+  const [seasonalityTzMode, setSeasonalityTzMode] = useState<"local" | "utc">("local");
   const [profFilter, setProfFilter] = useState<string>("all");
   const [hideLowLiquidity, setHideLowLiquidity] = useState(false);
 
   const minLiq = hideLowLiquidity ? 35 : undefined;
+  const browserTz = useMemo(
+    () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+    [],
+  );
+  const seasonalityTz = seasonalityTzMode === "local" ? browserTz : "UTC";
 
   const healthQuery = useHealth();
   const facetsQuery = useItemFacets();
@@ -65,7 +71,7 @@ export default function DashboardPage() {
   );
   const itemQuery = useItemSummary(selected?.id ?? null);
   const historyQuery = useItemHistory(selected?.id ?? null, historyDays);
-  const seasonalityQuery = useItemSeasonality(selected?.id ?? null, historyDays);
+  const seasonalityQuery = useItemSeasonality(selected?.id ?? null, historyDays, seasonalityTz);
 
   const addWatch = useAddWatchMutation();
   const updateWatch = useUpdateWatchMutation();
@@ -226,7 +232,11 @@ export default function DashboardPage() {
           />
           {seasonalityQuery.data && seasonalityQuery.data.cells.length > 0 && (
             <Box mt="md">
-              <SeasonalityHeatmap data={seasonalityQuery.data} />
+              <SeasonalityHeatmap
+                data={seasonalityQuery.data}
+                tzMode={seasonalityTzMode}
+                onTzModeChange={setSeasonalityTzMode}
+              />
             </Box>
           )}
         </Paper>

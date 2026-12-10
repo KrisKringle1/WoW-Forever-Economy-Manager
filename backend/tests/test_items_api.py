@@ -184,11 +184,30 @@ def test_item_seasonality_falls_back_to_daily_when_hourly_is_sparse(
         )
     db_session.commit()
 
-    resp = client.get("/api/items/77777/seasonality?days=30")
+    resp = client.get("/api/items/77777/seasonality?days=30&tz=America/Los_Angeles")
     assert resp.status_code == 200
     body = resp.json()
     assert body["granularity"] == "1d"
+    assert body["timezone"] == "UTC"
     assert body["hourly_slots_collected"] == 2
     assert body["is_flat"] is False
     assert body["best_buy_window"]["avg_price_copper"] == 800
+    assert body["best_buy_window"]["day_name"] == "Sun"
     assert body["best_sell_window"]["avg_price_copper"] == 1200
+    assert body["best_sell_window"]["day_name"] == "Mon"
+
+    bad_tz = client.get("/api/items/77777/seasonality?tz=Not/ATimezone")
+    assert bad_tz.status_code == 400
+
+
+def test_item_seasonality_respects_iana_timezone_for_hourly_data() -> None:
+    from datetime import UTC, datetime
+
+    from app.services.analytics import compute_seasonality
+
+    # 2026-12-09 00:00 UTC -> 2026-12-09 05:30 IST (Asia/Kolkata, +05:30)
+    ts = int(datetime(2026, 12, 9, 0, 0, tzinfo=UTC).timestamp())
+    res = compute_seasonality([(ts, 1000, 5), (ts + 3600, 2000, 5)], tz_name="Asia/Kolkata")
+    assert res["timezone"] == "Asia/Kolkata"
+    assert res["cells"][0]["hour_of_day"] == 5
+    assert res["cells"][1]["hour_of_day"] == 6
