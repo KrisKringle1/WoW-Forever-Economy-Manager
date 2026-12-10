@@ -465,32 +465,55 @@ def get_item_seasonality(
     item_id: int,
     days: int = 30,
     house_id: int | None = None,
+    tz_name: str = "UTC",
 ) -> dict | None:
     house_id = house_id or settings.house_id
-    base = select(PriceSnapshot).where(
-        PriceSnapshot.house_id == house_id,
-        PriceSnapshot.item_id == item_id,
-        PriceSnapshot.granularity == "1h",
-    )
-    newest = db.scalar(base.order_by(PriceSnapshot.ts.desc()).limit(1))
-    if newest is None:
-        # Fall back to any granularity if 1h snapshots haven't accumulated yet.
-        base = select(PriceSnapshot).where(
+
+    def _load_snaps(granularity: str) -> list[PriceSnapshot]:
+        q = select(PriceSnapshot).where(
             PriceSnapshot.house_id == house_id,
             PriceSnapshot.item_id == item_id,
+            PriceSnapshot.granularity == granularity,
         )
-        newest = db.scalar(base.order_by(PriceSnapshot.ts.desc()).limit(1))
+        newest = db.scalar(q.order_by(PriceSnapshot.ts.desc()).limit(1))
         if newest is None:
-            return None
+            return []
+        cutoff = newest.ts - days * 86_400
+        return list(db.scalars(q.where(PriceSnapshot.ts >= cutoff).order_by(PriceSnapshot.ts)).all())
 
-    cutoff = newest.ts - days * 86_400
-    snaps = db.scalars(base.where(PriceSnapshot.ts >= cutoff).order_by(PriceSnapshot.ts)).all()
+    hourly_snaps = _load_snaps("1h")
+    hourly_result = compute_seasonality(
+        [(s.ts, s.min_buyout, s.quantity) for s in hourly_snaps],
+        tz_name=tz_name,
+    )
+    hourly_slots = hourly_result["distinct_slots"]
+
+    granularity = "1h"
+    result = hourly_result
+
+    # If hourly coverage is still sparse (< 2 days or < 12 slots), prefer daily snapshots
+    # when they provide broader day-of-week coverage. Daily rollups are keyed in UTC.
+    if hourly_result["distinct_days"] < 2 or hourly_slots < 12:
+        daily_snaps = _load_snaps("1d")
+        if daily_snaps:
+            daily_result = compute_seasonality(
+                [(s.ts, s.min_buyout, s.quantity) for s in daily_snaps],
+                tz_name="UTC",
+            )
+            if hourly_result["sample_count"] == 0 or daily_result["distinct_days"] > hourly_result["distinct_days"]:
+                granularity = "1d"
+                result = daily_result
+
+    if result["sample_count"] == 0:
+        return None
+
     item = db.get(Item, item_id)
-    result = compute_seasonality([(s.ts, s.min_buyout, s.quantity) for s in snaps])
     return {
         "item_id": item_id,
         "name": item.name if item else f"Item {item_id}",
         "days": days,
+        "granularity": granularity,
+        "hourly_slots_collected": hourly_slots,
         "umbral_url": umbral_item_url(item_id),
         **result,
     }

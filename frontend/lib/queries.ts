@@ -22,7 +22,8 @@ export const queryKeys = {
   fishing: ["fishing", "zones"] as const,
   item: (itemId: number | null) => ["item", itemId] as const,
   history: (itemId: number | null, days: number) => ["history", itemId, days] as const,
-  seasonality: (itemId: number | null, days: number) => ["seasonality", itemId, days] as const,
+  seasonality: (itemId: number | null, days: number, tz = "UTC") =>
+    ["seasonality", itemId, days, tz] as const,
   ledger: ["ledger"] as const,
   ledgerSummary: ["ledger", "summary"] as const,
   search: (params: SearchParams) =>
@@ -108,10 +109,10 @@ export function useItemHistory(itemId: number | null, days: number) {
   });
 }
 
-export function useItemSeasonality(itemId: number | null, days: number) {
+export function useItemSeasonality(itemId: number | null, days: number, tz = "UTC") {
   return useQuery({
-    queryKey: queryKeys.seasonality(itemId, days),
-    queryFn: () => api.seasonality(itemId!, days),
+    queryKey: queryKeys.seasonality(itemId, days, tz),
+    queryFn: () => api.seasonality(itemId!, days, tz),
     enabled: itemId !== null,
     placeholderData: keepPreviousData,
   });

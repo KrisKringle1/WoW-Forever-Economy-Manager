@@ -160,4 +160,18 @@ def test_compute_seasonality_aggregates_by_day_and_hour() -> None:
     assert res["best_buy_window"]["hour_of_day"] == 4
     assert res["best_sell_window"]["day_name"] == "Wed"
     assert res["best_sell_window"]["hour_of_day"] == 20
+    assert res["is_flat"] is False
+    assert res["distinct_slots"] == 2
+    assert res["distinct_days"] == 2
     assert compute_seasonality([])["cells"] == []
+
+
+def test_compute_seasonality_marks_flat_prices() -> None:
+    from datetime import UTC, datetime
+
+    t1 = int(datetime(2026, 12, 7, 4, 0, tzinfo=UTC).timestamp())
+    t2 = int(datetime(2026, 12, 8, 4, 0, tzinfo=UTC).timestamp())
+    res = compute_seasonality([(t1, 5000, 10), (t2, 5000, 12)])
+    assert res["is_flat"] is True
+    assert res["best_buy_window"] is None
+    assert res["best_sell_window"] is None

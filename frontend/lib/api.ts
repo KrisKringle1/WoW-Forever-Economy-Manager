@@ -168,12 +168,18 @@ export interface SeasonalityResponse {
   item_id: number;
   name: string;
   days: number;
+  granularity?: "1h" | "1d";
+  hourly_slots_collected?: number;
   umbral_url: string;
   sample_count: number;
   overall_mean_copper: number;
   overall_mean_formatted: string;
   best_buy_window: SeasonalityCell | null;
   best_sell_window: SeasonalityCell | null;
+  is_flat?: boolean;
+  distinct_slots?: number;
+  distinct_days?: number;
+  timezone?: string;
   cells: SeasonalityCell[];
 }
 
@@ -390,8 +396,10 @@ export const api = {
   item: (itemId: number) => request<MarketSummary>(`/api/items/${itemId}`),
   history: (itemId: number, days: number) =>
     request<{ name: string; points: HistoryPoint[] }>(`/api/items/${itemId}/history?days=${days}`),
-  seasonality: (itemId: number, days: number) =>
-    request<SeasonalityResponse>(`/api/items/${itemId}/seasonality?days=${days}`),
+  seasonality: (itemId: number, days: number, tz = "UTC") =>
+    request<SeasonalityResponse>(
+      `/api/items/${itemId}/seasonality?days=${days}&tz=${encodeURIComponent(tz)}`,
+    ),
 
   ledger: (opts?: { itemId?: number; side?: "buy" | "sell"; limit?: number }) => {
     const sp = new URLSearchParams();

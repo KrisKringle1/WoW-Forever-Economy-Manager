@@ -107,9 +107,18 @@ def get_item_history(
 def get_item_seasonality(
     item_id: int,
     days: int = Query(default=30, ge=1, le=90),
+    tz: str = Query(default="UTC", max_length=64),
     db: Session = Depends(get_db),
 ) -> dict:
-    data = market.get_item_seasonality(db, item_id, days=days)
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    if tz.upper() != "UTC":
+        try:
+            ZoneInfo(tz)
+        except ZoneInfoNotFoundError as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid timezone: {tz}") from exc
+
+    data = market.get_item_seasonality(db, item_id, days=days, tz_name=tz)
     if data is None:
         raise HTTPException(status_code=404, detail="No price history found for item")
     return {**data, **CREDIT}

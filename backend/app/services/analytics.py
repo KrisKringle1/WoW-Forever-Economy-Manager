@@ -4,6 +4,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 
 def format_copper(copper: float) -> str:
@@ -431,11 +432,12 @@ FISHING_ZONES = [
 DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
 
-def compute_seasonality(snapshots: list[tuple[int, int, int]]) -> dict:
+def compute_seasonality(snapshots: list[tuple[int, int, int]], tz_name: str = "UTC") -> dict:
     """
     Aggregate (ts, min_buyout, quantity) snapshots into a 7x24 day-of-week x hour-of-day matrix.
-    Uses UTC timestamps. Returns cells, overall mean, best_buy_window, and best_sell_window.
+    Converts each UTC timestamp using the given IANA timezone (handling DST & fractional offsets).
     """
+    tz_info = UTC if tz_name.upper() == "UTC" else ZoneInfo(tz_name)
     valid = [(ts, p, q) for ts, p, q in snapshots if p > 0]
     if not valid:
         return {
@@ -444,13 +446,17 @@ def compute_seasonality(snapshots: list[tuple[int, int, int]]) -> dict:
             "overall_mean_formatted": "0c",
             "best_buy_window": None,
             "best_sell_window": None,
+            "is_flat": False,
+            "distinct_slots": 0,
+            "distinct_days": 0,
+            "timezone": tz_name,
             "cells": [],
         }
 
     overall_mean = statistics.mean(p for _, p, _ in valid)
     buckets: dict[tuple[int, int], list[tuple[int, int]]] = defaultdict(list)
     for ts, price, qty in valid:
-        dt = datetime.fromtimestamp(ts, tz=UTC)
+        dt = datetime.fromtimestamp(ts, tz=UTC).astimezone(tz_info)
         buckets[(dt.weekday(), dt.hour)].append((price, qty))
 
     cells = []
@@ -473,12 +479,17 @@ def compute_seasonality(snapshots: list[tuple[int, int, int]]) -> dict:
 
     best_buy = min(cells, key=lambda c: c["avg_price_copper"])
     best_sell = max(cells, key=lambda c: c["avg_price_copper"])
+    is_flat = best_buy["avg_price_copper"] == best_sell["avg_price_copper"]
 
     return {
         "sample_count": len(valid),
         "overall_mean_copper": round(overall_mean),
         "overall_mean_formatted": format_copper(overall_mean),
-        "best_buy_window": best_buy,
-        "best_sell_window": best_sell,
+        "best_buy_window": None if is_flat else best_buy,
+        "best_sell_window": None if is_flat else best_sell,
+        "is_flat": is_flat,
+        "distinct_slots": len(cells),
+        "distinct_days": len({c["day_of_week"] for c in cells}),
+        "timezone": tz_name,
         "cells": cells,
     }
