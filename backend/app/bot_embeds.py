@@ -236,25 +236,36 @@ def pnl_embed(summary: dict) -> discord.Embed:
 
 
 def seasonality_embed(data: dict) -> discord.Embed:
+    granularity = data.get("granularity", "1h")
+    mode_label = "daily fallback · UTC" if granularity == "1d" else "UTC"
     embed = discord.Embed(
         title=f"🗓️ Raid-Night Seasonality: {data['name']}",
         url=data["umbral_url"],
-        description=f"Last {data['days']}d ({data['sample_count']} samples) · Mean: **{data['overall_mean_formatted']}** (UTC)",
+        description=f"Last {data['days']}d ({data['sample_count']} samples) · Mean: **{data['overall_mean_formatted']}** ({mode_label})",
         color=COLOR_NEUTRAL,
     )
-    buy_w = data.get("best_buy_window")
-    sell_w = data.get("best_sell_window")
-    if buy_w:
+    if data.get("is_flat"):
         embed.add_field(
-            name="🟢 Best Buy Window",
-            value=f"{buy_w['day_name']} {buy_w['hour_of_day']:02d}:00 UTC\n`{buy_w['avg_price_formatted']}` ({buy_w['relative_pct']:+.1f}%)",
-            inline=True,
+            name="➖ Price Spread",
+            value="Flat price across observed windows (no buy/sell spread).",
+            inline=False,
         )
-    if sell_w:
-        embed.add_field(
-            name="🔴 Peak Sell Window",
-            value=f"{sell_w['day_name']} {sell_w['hour_of_day']:02d}:00 UTC\n`{sell_w['avg_price_formatted']}` ({sell_w['relative_pct']:+.1f}%)",
-            inline=True,
-        )
+    else:
+        buy_w = data.get("best_buy_window")
+        sell_w = data.get("best_sell_window")
+        if buy_w:
+            when = buy_w["day_name"] if granularity == "1d" else f"{buy_w['day_name']} {buy_w['hour_of_day']:02d}:00 UTC"
+            embed.add_field(
+                name="🟢 Best Buy Window",
+                value=f"{when}\n`{buy_w['avg_price_formatted']}` ({buy_w['relative_pct']:+.1f}%)",
+                inline=True,
+            )
+        if sell_w:
+            when = sell_w["day_name"] if granularity == "1d" else f"{sell_w['day_name']} {sell_w['hour_of_day']:02d}:00 UTC"
+            embed.add_field(
+                name="🔴 Peak Sell Window",
+                value=f"{when}\n`{sell_w['avg_price_formatted']}` ({sell_w['relative_pct']:+.1f}%)",
+                inline=True,
+            )
     embed.set_footer(text=FOOTER)
     return embed

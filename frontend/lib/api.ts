@@ -168,12 +168,17 @@ export interface SeasonalityResponse {
   item_id: number;
   name: string;
   days: number;
+  granularity?: "1h" | "1d";
+  hourly_slots_collected?: number;
   umbral_url: string;
   sample_count: number;
   overall_mean_copper: number;
   overall_mean_formatted: string;
   best_buy_window: SeasonalityCell | null;
   best_sell_window: SeasonalityCell | null;
+  is_flat?: boolean;
+  distinct_slots?: number;
+  distinct_days?: number;
   cells: SeasonalityCell[];
 }
 

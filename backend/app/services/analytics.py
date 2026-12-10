@@ -444,6 +444,9 @@ def compute_seasonality(snapshots: list[tuple[int, int, int]]) -> dict:
             "overall_mean_formatted": "0c",
             "best_buy_window": None,
             "best_sell_window": None,
+            "is_flat": False,
+            "distinct_slots": 0,
+            "distinct_days": 0,
             "cells": [],
         }
 
@@ -473,12 +476,16 @@ def compute_seasonality(snapshots: list[tuple[int, int, int]]) -> dict:
 
     best_buy = min(cells, key=lambda c: c["avg_price_copper"])
     best_sell = max(cells, key=lambda c: c["avg_price_copper"])
+    is_flat = best_buy["avg_price_copper"] == best_sell["avg_price_copper"]
 
     return {
         "sample_count": len(valid),
         "overall_mean_copper": round(overall_mean),
         "overall_mean_formatted": format_copper(overall_mean),
-        "best_buy_window": best_buy,
-        "best_sell_window": best_sell,
+        "best_buy_window": None if is_flat else best_buy,
+        "best_sell_window": None if is_flat else best_sell,
+        "is_flat": is_flat,
+        "distinct_slots": len(cells),
+        "distinct_days": len({c["day_of_week"] for c in cells}),
         "cells": cells,
     }

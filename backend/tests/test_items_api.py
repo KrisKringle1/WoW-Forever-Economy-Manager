@@ -141,3 +141,54 @@ def test_item_seasonality_endpoint(client: TestClient) -> None:
 
     missing = client.get("/api/items/999999/seasonality")
     assert missing.status_code == 404
+
+
+def test_item_seasonality_falls_back_to_daily_when_hourly_is_sparse(
+    client: TestClient,
+    db_session,
+) -> None:
+    from datetime import UTC, datetime
+
+    from app.models import Item, PriceSnapshot
+
+    db_session.add(Item(item_id=77777, name="Sparse Test Fish"))
+    # Only 2 hourly snapshots on a single day
+    for hour in (1, 2):
+        ts = int(datetime(2026, 12, 9, hour, 0, tzinfo=UTC).timestamp())
+        db_session.add(
+            PriceSnapshot(
+                house_id=110,
+                item_id=77777,
+                ts=ts,
+                granularity="1h",
+                min_buyout=1000,
+                market_value=1000,
+                median_price=1000,
+                quantity=5,
+            )
+        )
+    # 3 daily snapshots across 3 days with varying prices
+    for day, price in ((6, 800), (7, 1200), (8, 1000)):
+        ts = int(datetime(2026, 12, day, 0, 0, tzinfo=UTC).timestamp())
+        db_session.add(
+            PriceSnapshot(
+                house_id=110,
+                item_id=77777,
+                ts=ts,
+                granularity="1d",
+                min_buyout=price,
+                market_value=price,
+                median_price=price,
+                quantity=10,
+            )
+        )
+    db_session.commit()
+
+    resp = client.get("/api/items/77777/seasonality?days=30")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["granularity"] == "1d"
+    assert body["hourly_slots_collected"] == 2
+    assert body["is_flat"] is False
+    assert body["best_buy_window"]["avg_price_copper"] == 800
+    assert body["best_sell_window"]["avg_price_copper"] == 1200
